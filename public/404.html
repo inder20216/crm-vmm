@@ -3,13 +3,16 @@
 <head>
   <meta charset="UTF-8" />
   <script>
-    // GitHub Pages SPA redirect — encodes the path and sends it to index.html
-    var l = window.location;
-    l.replace(
-      l.protocol + '//' + l.hostname + (l.port ? ':' + l.port : '') +
-      l.pathname.split('/').slice(0, 2).join('/') +
-      '/?r=' + encodeURIComponent(l.pathname.slice(1) + l.search + l.hash)
-    );
+    // SPA fallback for GitHub Pages and static hosting. Works both on a project
+    // path (/crm-vmm/) and at a domain root (/) by detecting the known base.
+    (function () {
+      var l = window.location;
+      var base = l.pathname.indexOf('/crm-vmm/') === 0 ? '/crm-vmm' : '';
+      l.replace(
+        l.protocol + '//' + l.hostname + (l.port ? ':' + l.port : '') +
+        base + '/?r=' + encodeURIComponent(l.pathname.slice(base.length + 1) + l.search + l.hash)
+      );
+    })();
   </script>
 </head>
 <body></body>

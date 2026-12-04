@@ -308,7 +308,7 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
   return {
     plugins: [react(), vmmAmcApi(env), vmmDemoSqlApi(env)],
-    base: '/crm-vmm/',
+    base: env.VITE_BASE_PATH || '/crm-vmm/',
     server: {
       proxy: {
         '/webhook': {

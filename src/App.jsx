@@ -26,6 +26,11 @@ import NtrFlow             from './pages/NtrFlow';
 import DialerPanel         from './components/DialerPanel';
 import './App.css';
 
+// Vite exposes the deployment base (e.g. "/crm-vmm/" on GitHub Pages, "/" when
+// the same build is hosted at a domain root). Deriving the router basename from
+// it prevents the "<Router> is not able to match the URL" blank screen.
+const ROUTER_BASENAME = (import.meta.env.BASE_URL || '/').replace(/\/+$/, '') || '/';
+
 function LoginScreen({ onLogin, loading }) {
   return (
     <div style={{ minHeight: '100vh', display: 'flex', fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" }}>
@@ -144,7 +149,7 @@ export default function App() {
   const isAdmin = currentUser.role === 'admin';
 
   return (
-    <BrowserRouter basename="/crm-vmm">
+    <BrowserRouter basename={ROUTER_BASENAME}>
       <div className="app-shell">
         <Sidebar collapsed={collapsed} onToggle={() => setCollapsed(c => !c)} role={currentUser.role} />
         <div className="app-body">
