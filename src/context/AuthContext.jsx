@@ -36,13 +36,17 @@ export function AuthProvider({ children }) {
     setRoleLoading(true);
     vmm.getUserRole(msEmail)
       .then(res => {
-        if (res.found) {
+        // The live n8n workflow returns { found: true, user }, while the demo
+        // SQL middleware returns { success: true, user, role }. Accept either.
+        const user = res?.user;
+        const found = res?.found === true || (!!user && res?.success !== false);
+        if (found && user) {
           setCurrentUser({
-            id:    res.user.id,
-            name:  res.user.name || msName,
+            id:    user.id,
+            name:  user.name || msName,
             email: msEmail,
-            role:  res.user.role,
-            type:  res.user.type,
+            role:  user.role || res.role,
+            type:  user.type || res.role,
           });
         } else {
           setCurrentUser(null);
