@@ -1,8 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { useIsAuthenticated, useMsal } from '@azure/msal-react';
 import { loginRequest } from './auth/msalConfig';
+import { vmm } from './api/vmm';
 import { useAuth } from './context/AuthContext';
+import { setWarrantyVendorRemoteRows } from './data/warrantyVendors';
 import Sidebar from './components/Layout/Sidebar';
 import Dashboard from './pages/Dashboard';
 import CaseLoggingForm from './components/CaseLogging/CaseLoggingForm';
@@ -108,6 +110,22 @@ export default function App() {
   const isAuthenticated = useIsAuthenticated();
   const { instance } = useMsal();
   const { currentUser, roleLoading } = useAuth();
+
+  // Cache SQL warranty emails at startup so escalation routing and the case
+  // wizards can resolve them synchronously. A missing table (503) simply leaves
+  // the cache empty, and the browser-local master remains usable.
+  useEffect(() => {
+    if (!isAuthenticated || !currentUser) return undefined;
+    let cancelled = false;
+    vmm.getWarrantyVendors()
+      .then(rows => {
+        if (!cancelled) setWarrantyVendorRemoteRows(rows);
+      })
+      .catch(() => {
+        if (!cancelled) setWarrantyVendorRemoteRows([]);
+      });
+    return () => { cancelled = true; };
+  }, [isAuthenticated, currentUser]);
 
   const handleLogin = () => {
     setLoginLoading(true);

@@ -154,3 +154,54 @@
   .avm-page { padding: 20px 16px; }
   .avm-search { max-width: none; }
 }
+
+/* ── View switch + import ─────────────────────────────────────────────────── */
+.avm-view-switch {
+  display: inline-flex; padding: 3px; gap: 3px; border-radius: 9px;
+  background: #f1f5f9; border: 1px solid #e2e8f0;
+}
+.avm-view-switch button {
+  padding: 6px 12px; border: none; border-radius: 7px; background: transparent;
+  color: #64748b; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;
+}
+.avm-view-switch button:hover { color: #334155; }
+.avm-view-switch button.active { background: #fff; color: #4338ca; box-shadow: 0 1px 3px rgba(15,23,42,.12); }
+
+.avm-import {
+  padding: 7px 13px; border: 1px solid #c7d2fe; border-radius: 8px;
+  background: #eef2ff; color: #4338ca; font-size: 12px; font-weight: 700;
+  cursor: pointer; white-space: nowrap;
+}
+.avm-import:hover { background: #e0e7ff; border-color: #a5b4fc; }
+
+.avm-note { line-height: 1.6; }
+
+.avm-notice {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  margin-bottom: 12px; padding: 9px 13px; border-radius: 8px;
+  background: #eef2ff; border: 1px solid #c7d2fe; color: #3730a3; font-size: 12px; font-weight: 600;
+}
+.avm-notice button {
+  border: none; background: transparent; color: #4338ca; font-size: 16px;
+  line-height: 1; cursor: pointer; padding: 0 2px;
+}
+
+.avm-only-missing {
+  display: inline-flex; align-items: center; gap: 7px;
+  font-size: 12px; font-weight: 600; color: #475569; cursor: pointer;
+  padding: 8px 12px; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff;
+}
+.avm-only-missing input { accent-color: #4f46e5; }
+
+.avm-missing-tag {
+  display: inline-block; margin-left: 8px; padding: 1px 7px; border-radius: 10px;
+  background: #fee2e2; color: #b91c1c; font-size: 10px; font-weight: 700;
+  text-transform: uppercase; letter-spacing: .03em; vertical-align: middle;
+}
+.avm-import-tag {
+  display: inline-block; margin-left: 8px; padding: 1px 7px; border-radius: 10px;
+  background: #dcfce7; color: #15803d; font-size: 10px; font-weight: 700;
+  text-transform: uppercase; letter-spacing: .03em; vertical-align: middle;
+}
+.avm-source-cell { font-size: 11px; color: #94a3b8; max-width: 220px; }
+.avm-hint { margin: 0; font-size: 11px; color: #64748b; line-height: 1.5; }

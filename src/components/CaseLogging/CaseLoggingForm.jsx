@@ -10,6 +10,7 @@ import {
   getStoreAmcVendors, resolveStoreAmcVendor, catalogOptions,
 } from './caseWorkflow';
 import { AddableSelect, ProductSearch, WorkflowStep } from './WorkflowControls';
+import { getWarrantyVendorEmail } from '../../data/warrantyVendors';
 
 function bufStr(v) {
   if (v == null) return '';
@@ -151,6 +152,11 @@ export default function CaseLoggingForm() {
   const storeAmcEscalationVendor = useMemo(
     () => resolveStoreAmcVendor(amcRows, form.storeCode, form.productName, form.vendorName),
     [amcRows, form.storeCode, form.productName, form.vendorName]
+  );
+  // Warranty master hint — only shown for Under Warranty brand mode.
+  const warrantyMasterEmail = useMemo(
+    () => (isBrandMode ? getWarrantyVendorEmail(form.vendorName) : ''),
+    [isBrandMode, form.vendorName]
   );
 
   // Auto-fill the store's AMC vendor once per store/product/warranty combination.
@@ -448,6 +454,7 @@ export default function CaseLoggingForm() {
         productName: form.productName,
         storeState: form.state,
         storeCity:  form.city,
+        warrantyStatus: wf.warranty,
         manualVendorEmail: form.vendorEmail || '',
         amcVendorEmail:    storeAmcEscalationVendor?.email || '',
         amcVendorName:     storeAmcEscalationVendor?.name || '',
@@ -545,6 +552,7 @@ export default function CaseLoggingForm() {
           vendorName:       form.vendorName        || '',
           productName:      form.productName       || '',
           natureOfComplaint: form.natureOfComplaint || '',
+          warrantyStatus:   wf.warranty             || '',
           storeState:       form.state             || '',
           storeCity:        form.city              || '',
           manualVendorEmail: form.vendorEmail      || '',
@@ -1217,6 +1225,11 @@ export default function CaseLoggingForm() {
                           {brandOptions.length} brand(s) available for {form.productName || 'this product'}
                           {!PRODUCT_VENDORS[norm(form.productName)] && ' — showing the standard warranty brand list'}
                         </p>
+                        {form.vendorName && form.vendorName !== 'N/A — HO Direct' && (
+                          warrantyMasterEmail
+                            ? <p className="wf-help wf-warranty-hint">Warranty routing → {warrantyMasterEmail}</p>
+                            : <p className="wf-help wf-warranty-hint missing">No warranty email on file — add it under AMC Vendors → Warranty Emails.</p>
+                        )}
                         {errors.vendor && <p className="err-msg">{errors.vendor}</p>}
                       </>
                     )}
