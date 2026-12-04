@@ -51,7 +51,8 @@ CREATE TABLE IF NOT EXISTS `vmm_amc_vendors` (
 -- -----------------------------------------------------------------------------
 -- Dev: POST /api/amc-vendors/import, body { rows: [{ storeCode, storeName,
 --      serviceType, vendorName, vendorEmail, vendorPhone }] }.
--- Prod: n8n workflow `vmm-amc-vendors-import` with the same contract.
+-- Prod: PHP endpoint `vmm-amc-vendors-import` in server/webhook/index.php
+--      (deployed under crmvmm.openmindservices.in/webhook) with the same contract.
 -- Upsert key is (store_code, service_type), so re-importing a corrected sheet
 -- updates existing rows instead of duplicating them. Blank email/phone cells
 -- keep the value already stored in SQL.

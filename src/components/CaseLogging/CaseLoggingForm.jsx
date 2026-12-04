@@ -182,8 +182,12 @@ export default function CaseLoggingForm() {
   const filteredBrands  = brandOptions.filter(v =>
     !wf.vendorQuery.trim() || v.toLowerCase().includes(wf.vendorQuery.toLowerCase()) || v === form.vendorName
   );
+  // AMC products must only offer the vendor(s) mapped to that service type for
+  // this store. Mixing in the global product-vendor list let an AC complaint
+  // show Lift/Pest vendors (and vice versa). Fall back to the full list only
+  // when this store has no AMC row, so the agent can still pick/create one.
   const vendorOptions   = (isAmcStoreMode && storeAmcVendors.length)
-    ? [...storeAmcVendors, ...sqlVendorOptions.filter(v => !storeAmcVendors.includes(v))]
+    ? storeAmcVendors
     : sqlVendorOptions;
   const filteredVendors = vendorOptions.filter(v =>
     !wf.vendorQuery.trim() || v.toLowerCase().includes(wf.vendorQuery.toLowerCase()) || v === form.vendorName);

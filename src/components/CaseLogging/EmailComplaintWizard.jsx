@@ -62,8 +62,10 @@ export default function EmailComplaintWizard({
   const filteredBrands = brandOptions.filter(v =>
     !item.vendorQuery?.trim() || v.toLowerCase().includes(item.vendorQuery.toLowerCase()) || v === item.vendorName
   );
+  // Keep AMC vendor choices scoped to the store's service type. The global
+  // list caused AC AMC to show Lift/Pest vendors and vice versa.
   const vendorOptions = (isAmcStoreMode && storeAmcVendors.length)
-    ? [...storeAmcVendors, ...sqlVendorOptions.filter(v => !storeAmcVendors.includes(v))]
+    ? storeAmcVendors
     : sqlVendorOptions;
   const filteredVendors = vendorOptions.filter(v =>
     !item.vendorQuery?.trim() || v.toLowerCase().includes(item.vendorQuery.toLowerCase()) || v === item.vendorName

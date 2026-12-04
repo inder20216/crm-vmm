@@ -14,14 +14,14 @@ VMM CRM is a complaint management system for Open Mind Group's VMM (Vendor Manag
 | Layer | Technology |
 |---|---|
 | Frontend | React + Vite, deployed to GitHub Pages |
-| Core API | PHP REST (`vmm.openmindservices.in/webhook/`) — direct MySQL |
+| Core API | PHP REST (`crmvmm.openmindservices.in/webhook/`) — direct MySQL |
 | Email workflows | n8n self-hosted (`automation.openmindhelpline.com`) |
 | Cloud workflows | n8n cloud (`inder20216.app.n8n.cloud`) |
 | Email sending | Microsoft Outlook via n8n VMM2 credential |
 | Auth / Inbox | Microsoft MSAL — signed in as `inder@openmind.in` |
 | Shared mailbox | `vmm.helpdesk@openmind.in` |
 | SparkTG CTI | `https://telephonycloud.co.in/sparktg-iframe/` |
-| Database | MySQL, table prefix `vmm_`, currently on `demo_vmm` |
+| Database | MySQL, table prefix `vmm_` — production `vmmdb`, local demo `demo_vmm` |
 
 ---
 
@@ -29,7 +29,7 @@ VMM CRM is a complaint management system for Open Mind Group's VMM (Vendor Manag
 
 ### `.env` (local dev)
 ```
-VITE_PHP_BASE=https://vmm.openmindservices.in/webhook
+VITE_PHP_BASE=https://crmvmm.openmindservices.in/webhook
 VITE_AZURE_CLIENT_ID=23cc525a-0ef9-420f-b82d-b5be71d2caa1
 VITE_AZURE_TENANT_ID=6fb82fad-19c7-41e5-b5e1-e7e1b02b0323
 VITE_SHARED_MAILBOX=vmm.helpdesk@openmind.in
@@ -38,7 +38,7 @@ VITE_SPARKTG_WIDGET_URL=https://telephonycloud.co.in/sparktg-iframe/
 
 ### `.env.production` (GitHub Pages build)
 ```
-VITE_PHP_BASE=https://vmm.openmindservices.in/webhook
+VITE_PHP_BASE=https://crmvmm.openmindservices.in/webhook
 VITE_API_BASE=https://automation.openmindhelpline.com/webhook
 VITE_CLOUD_API_BASE=https://inder20216.app.n8n.cloud/webhook
 VITE_SPARKTG_WIDGET_URL=https://telephonycloud.co.in/sparktg-iframe/
@@ -50,7 +50,7 @@ VITE_SPARKTG_WIDGET_URL=https://telephonycloud.co.in/sparktg-iframe/
 
 All API calls are in `src/api/vmm.js`. Three base URLs:
 
-### `PHP` → `vmm.openmindservices.in/webhook` — core DB operations
+### `PHP` → `crmvmm.openmindservices.in/webhook` — core DB operations
 All complaint and reference data operations hit the PHP REST API directly on the MySQL database.
 
 | Function | Endpoint |
@@ -61,6 +61,12 @@ All complaint and reference data operations hit the PHP REST API directly on the
 | `getNatures()` | `vmm-sp-natures` |
 | `getDelayReasons()` | `vmm-sp-delay-reasons` |
 | `getVendors()` | `vmm-sp-vendors` |
+| `getAmcVendors()` | `vmm-amc-vendors` |
+| `saveAmcVendorRow(row)` | `vmm-amc-vendor-save` |
+| `importAmcVendorRows(rows)` | `vmm-amc-vendors-import` |
+| `getWarrantyVendors()` | `vmm-warranty-vendors` |
+| `saveWarrantyVendorRow(row)` | `vmm-warranty-vendor-save` |
+| `importWarrantyVendorRows(rows)` | `vmm-warranty-vendors-import` |
 | `getEscalationMatrix(params)` | `vmm-sp-escalation-matrix` |
 | `logComplaint(data)` | `vmm-log-complaint` |
 | `getComplaint(no)` | `vmm-get-complaint` |
@@ -99,7 +105,7 @@ All complaint and reference data operations hit the PHP REST API directly on the
 
 ## PHP REST API — server files
 
-Located in `server/webhook/` — **upload these to `public_html/webhook/` on `vmm.openmindservices.in`** after any change.
+Located in `server/webhook/` — **upload these to `public_html/webhook/` on `crmvmm.openmindservices.in`** after any change.
 
 | File | Purpose |
 |---|---|
@@ -108,11 +114,13 @@ Located in `server/webhook/` — **upload these to `public_html/webhook/` on `vm
 
 The PHP file includes `../common/constraints/dbconfig.php` for DB credentials (already on the server, never in git).
 
-**Current test line in `index.php`** (line ~28):
+**Database selection in `index.php`** (line ~28):
 ```php
-mysqli_select_db($db, 'demo_vmm'); // TEST MODE — remove when going live
+mysqli_select_db($db, 'vmmdb'); // LIVE production DB (demo_vmm was used during testing)
 ```
-Remove this line when switching to production database.
+The AMC/warranty endpoints always reference the `vmmdb` schema explicitly. Apply
+`docs/sql/vmm_amc_vendors.sql` and `docs/sql/vmm_warranty_vendors.sql` to `vmmdb`
+before using the AMC Vendors / Warranty Vendor Emails screens in production.
 
 ---
 

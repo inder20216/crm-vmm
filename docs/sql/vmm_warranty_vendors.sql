@@ -63,11 +63,12 @@ VALUES
 --   POST /api/warranty-vendors           → upsert one row { vendorName, vendorEmail, vendorPhone, aliases, source }
 --   POST /api/warranty-vendors/import    → bulk upsert { rows: [...] }, response { success, imported }
 --
--- Production n8n workflows expected by src/api/vmm.js:
+-- Production PHP endpoints implemented in server/webhook/index.php:
 --   vmm-warranty-vendors          (GET  list)
 --   vmm-warranty-vendor-save      (POST single upsert)
 --   vmm-warranty-vendors-import   (POST bulk upsert)
 --   vmm-amc-vendors-import        (POST bulk AMC upsert)
+--   vmm-warranty-vendor-save      returns { row } with aliases split into an array
 --
 -- The AMC bulk import writes to vmm_amc_vendors using the existing unique key
 -- (store_code, service_type), so re-importing an updated sheet is safe. Bulk
