@@ -1078,6 +1078,7 @@ export default function EmailComplaints() {
         fmName: payload.fmName, fmEmail: payload.fmEmail,
         vendorName: payload.vendorName, productName: product.name,
         natureOfComplaint: nature.nature, storeState: store.state || '', storeCity: store.city || '',
+        warrantyStatus: warrantyLabel,
         manualVendorEmail: '', amcVendorEmail: amcVendor?.email || '',
         amcVendorName: amcVendor?.name || '', amcVendorSource: amcVendor?.source || '',
         complaints: [{
@@ -1489,6 +1490,8 @@ export default function EmailComplaints() {
         vendorName:        resendData.vendorname  || '',
         productName:       resendData.productname || '',
         natureOfComplaint: resendData.natureofproblem || '',
+        warrantyStatus:    resendData.warrantyStatus || resendData.warrantystatus
+          || toWarrantyLabel(resendData.contracttype || resendData.contractType || '') || '',
         manualVendorEmail: resendVendorEmail.trim(),
         amcVendorEmail:    autoVendor?.email  || '',
         amcVendorName:     autoVendor?.name   || '',
@@ -2058,6 +2061,7 @@ export default function EmailComplaints() {
             vendorName:        item.vendorName          || '',
             productName:       iPayload.productName     || '',
             natureOfComplaint: item.natureOfProblem     || '',
+            warrantyStatus:    iPayload.warrantyStatus  || '',
             storeState:        store.state              || '',
             storeCity:         store.city               || '',
             manualVendorEmail: item.vendorEmail         || '',
@@ -2223,16 +2227,24 @@ export default function EmailComplaints() {
         fmEmail: store.fmEmail || store.fmemail || '',
         clientEmail: activeClientEmail || 'intern@openmind.in',
         clientName: selected?.fromName || 'Client',
-        vendorName: amc?.name || 'INDIAN AIR COOLING SYSTEM',
+        vendorName: activeItem?.vendorName || amc?.name || 'INDIAN AIR COOLING SYSTEM',
         productName: product,
         natureOfComplaint: activeItem?.natureOfProblem || 'Not Maintaining  Proper Temperature',
+        warrantyStatus: activeItem?.warranty || getAutoWarranty(product)
+          || toWarrantyLabel(activeItem?.contractType || '') || '',
         complaints: [{
           complaintno: activeItem?.complaintNo || '2611266081',
           productLocation: activeItem?.productLocation || store.name || 'CUTTACK',
           edcDate: activeItem?.edcDate || '28 Nov 2026',
           description: activeItem?.description || 'DEMO test - for testing purpose only',
         }],
-        manualVendorEmail: activeManualVendorEmails || amc?.email || 'indianaircoolingsystem2017@rediffmail.com',
+        // Explicit agent edits are the only true manual override. The demo AMC
+        // fallback stays a store-AMC address so Under Warranty still resolves
+        // through the warranty master first.
+        manualVendorEmail: activeManualVendorEmails,
+        amcVendorEmail:    amc?.email || 'indianaircoolingsystem2017@rediffmail.com',
+        amcVendorName:     amc?.name || 'INDIAN AIR COOLING SYSTEM',
+        amcVendorSource:   amc?.source || 'Demo fallback',
       });
       showToast('Escalation preview posted to Teams — no email sent');
     } catch (err) {
@@ -2307,6 +2319,8 @@ export default function EmailComplaints() {
                   fmEmail: resendData.fmemail, fmName: resendData.fmname,
                   vendorName: resendData.vendorname, productName: resendData.productname,
                   storeState: resendData.statename, storeCity: resendData.storecity,
+                  warrantyStatus: resendData.warrantyStatus || resendData.warrantystatus
+                    || toWarrantyLabel(resendData.contracttype || resendData.contractType || '') || '',
                   manualVendorEmail: resendVendorEmail.trim(),
                   amcVendorEmail:    autoVendor?.email  || '',
                   amcVendorName:     autoVendor?.name   || '',

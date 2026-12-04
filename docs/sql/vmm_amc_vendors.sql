@@ -45,3 +45,15 @@ CREATE TABLE IF NOT EXISTS `vmm_amc_vendors` (
 -- To allow a new service type later:
 -- ALTER TABLE vmm_amc_vendors
 --   MODIFY service_type ENUM('AC AMC', 'Lift AMC', 'Pest Control AMC', 'NEW TYPE') NOT NULL;
+
+-- -----------------------------------------------------------------------------
+-- CSV bulk import (AMC Vendors → Import CSV)
+-- -----------------------------------------------------------------------------
+-- Dev: POST /api/amc-vendors/import, body { rows: [{ storeCode, storeName,
+--      serviceType, vendorName, vendorEmail, vendorPhone }] }.
+-- Prod: PHP endpoint `vmm-amc-vendors-import` in server/webhook/index.php
+--      (deployed under crmvmm.openmindservices.in/webhook) with the same contract.
+-- Upsert key is (store_code, service_type), so re-importing a corrected sheet
+-- updates existing rows instead of duplicating them. Blank email/phone cells
+-- keep the value already stored in SQL.
+-- -----------------------------------------------------------------------------

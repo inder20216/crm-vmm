@@ -8,6 +8,7 @@ import {
   toContractType, catalogOptions, norm,
 } from './caseWorkflow';
 import { AddableSelect, ProductSearch, WorkflowStep } from './WorkflowControls';
+import { getWarrantyVendorEmail } from '../../data/warrantyVendors';
 
 // The same 9-step New Case workflow, rendered for one email complaint item.
 // Every value lives on the parent complaintItems[] entry so Add Another
@@ -36,6 +37,7 @@ export default function EmailComplaintWizard({
   const isAmcManualMode  = warranty === 'Under AMC' && !isAutoRouted;
   const isBrandMode      = warranty === 'Under Warranty' && !isAutoRouted;
   const isPlainVendorMode = !!warranty && !isAutoRouted && !isAmcManualMode && !isBrandMode;
+  const warrantyMasterEmail = isBrandMode ? getWarrantyVendorEmail(item.vendorName) : '';
 
   const amcServiceType  = getAmcServiceType(item.productName);
   const storeAmcVendors = getStoreAmcVendors(amcRows, storeCode, item.productName);
@@ -60,8 +62,10 @@ export default function EmailComplaintWizard({
   const filteredBrands = brandOptions.filter(v =>
     !item.vendorQuery?.trim() || v.toLowerCase().includes(item.vendorQuery.toLowerCase()) || v === item.vendorName
   );
+  // Keep AMC vendor choices scoped to the store's service type. The global
+  // list caused AC AMC to show Lift/Pest vendors and vice versa.
   const vendorOptions = (isAmcStoreMode && storeAmcVendors.length)
-    ? [...storeAmcVendors, ...sqlVendorOptions.filter(v => !storeAmcVendors.includes(v))]
+    ? storeAmcVendors
     : sqlVendorOptions;
   const filteredVendors = vendorOptions.filter(v =>
     !item.vendorQuery?.trim() || v.toLowerCase().includes(item.vendorQuery.toLowerCase()) || v === item.vendorName
@@ -349,6 +353,11 @@ export default function EmailComplaintWizard({
                     {brandOptions.length} brand(s) available for {item.productName || 'this product'}
                     {!PRODUCT_VENDORS[norm(item.productName)] && ' — showing the standard warranty brand list'}
                   </p>
+                  {item.vendorName && item.vendorName !== 'N/A — HO Direct' && (
+                    warrantyMasterEmail
+                      ? <p className="wf-help wf-warranty-hint">Warranty routing → {warrantyMasterEmail}</p>
+                      : <p className="wf-help wf-warranty-hint missing">No warranty email on file — add it under AMC Vendors → Warranty Emails.</p>
+                  )}
                   {errors.vendor && <p className="err-msg">{errors.vendor}</p>}
                 </>
               )}

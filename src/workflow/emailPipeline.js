@@ -1,5 +1,6 @@
 import * as graph from '../auth/graphService';
 import { vmm } from '../api/vmm';
+import { toWarrantyLabel } from '../components/CaseLogging/caseWorkflow';
 
 export const STAGES = {
   fetch:    { label: 'Fetch',            engine: 'Mailbox connector (required)' },
@@ -438,6 +439,8 @@ export function buildEscalatePreview(parseResult, verified, email, logPreview) {
     vendorName: parseResult?.vendorName || '',
     productName: parseResult?.productName || '',
     natureOfComplaint: parseResult?.natureOfProblem || '',
+    warrantyStatus: parseResult?.warrantyStatus
+      || toWarrantyLabel(parseResult?.contractType || '') || '',
     complaints: [{
       complaintno: 'PREVIEW',
       productLocation: parseResult?.description || '',

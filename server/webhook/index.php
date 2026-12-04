@@ -1,7 +1,7 @@
 <?php
 /**
  * VMM CRM — PHP Webhook Router
- * Drop this file + .htaccess into /webhook/ on vmm.openmindservices.in
+ * Drop this file + .htaccess into /webhook/ on crmvmm.openmindservices.in
  * Replaces all n8n workflows for core CRM operations.
  */
 
@@ -23,7 +23,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') { http_response_code(200); exit; }
 require_once __DIR__ . '/../common/constraints/dbconfig.php';
 $db = mysqli_connect(constant('dbhost'), constant('dbusername'), constant('dbpassword'), constant('dbname'));
 if (!$db) { http_response_code(500); echo json_encode(['success'=>false,'error'=>'DB connection failed']); exit; }
-mysqli_select_db($db, 'demo_vmm'); // TEST MODE — switch to production DB name when going live
+mysqli_select_db($db, 'vmmdb'); // LIVE production DB (was demo_vmm during testing)
 mysqli_set_charset($db, 'utf8mb4');
 $px = 'vmm_';
 
@@ -60,6 +60,17 @@ function insertAvailable($db, $table, $data) {
     }
     q($db, "INSERT INTO `$table` (" . implode(',', $cols) . ") VALUES (" . implode(',', $vals) . ")");
     return mysqli_insert_id($db);
+}
+function tableExistsIn($db, $schema, $table) {
+    $schema = mysqli_real_escape_string($db, $schema);
+    $table  = mysqli_real_escape_string($db, $table);
+    $r = mysqli_query($db, "SHOW TABLES FROM `$schema` LIKE '$table'");
+    return $r && mysqli_num_rows($r) > 0;
+}
+function sqlList($db, $values) {
+    return implode(',', array_map(function ($v) use ($db) {
+        return ($v === null || $v === '') ? 'NULL' : "'" . e($db, $v) . "'";
+    }, $values));
 }
 
 // ── Route ─────────────────────────────────────────────────────────────────────
@@ -221,6 +232,122 @@ try {
             'vendorEmail' => $vendorEmail,
             'vendorPhone' => $vendorPhone,
         ]]);
+
+    // ── AMC bulk import (blank cells never erase an existing email/phone) ──────
+    case 'vmm-amc-vendors-import':
+        if ($METHOD !== 'POST') fail('POST required');
+        $input = is_array($body['rows'] ?? null) ? $body['rows'] : [];
+        $values = [];
+        foreach ($input as $row) {
+            $storeCode   = strtoupper(trim((string)($row['storeCode']   ?? '')));
+            $serviceType = trim((string)($row['serviceType'] ?? ''));
+            $vendorName  = trim((string)($row['vendorName']  ?? ''));
+            if (!$storeCode || !in_array($serviceType, ['AC AMC', 'Lift AMC', 'Pest Control AMC'], true) || !$vendorName) continue;
+            $values[] = '(' . sqlList($db, [
+                $storeCode,
+                $row['storeName']   ?? null,
+                $serviceType,
+                $vendorName,
+                $row['vendorEmail'] ?? null,
+                $row['vendorPhone'] ?? null,
+            ]) . ')';
+        }
+        if (!$values) fail('No valid rows to import');
+        q($db, "INSERT INTO vmmdb.vmm_amc_vendors
+                    (store_code, store_name, service_type, vendor_name, vendor_email, vendor_phone, is_active)
+                VALUES " . implode(',', $values) . "
+                ON DUPLICATE KEY UPDATE
+                    store_name   = COALESCE(NULLIF(VALUES(store_name), ''), store_name),
+                    vendor_name  = VALUES(vendor_name),
+                    vendor_email = COALESCE(NULLIF(VALUES(vendor_email), ''), vendor_email),
+                    vendor_phone = COALESCE(NULLIF(VALUES(vendor_phone), ''), vendor_phone),
+                    is_active    = 1,
+                    updated_at   = NOW()");
+        ok(['imported' => count($values)]);
+
+    // ── Warranty / OEM vendor master (production vmmdb) ────────────────────────
+    case 'vmm-warranty-vendors':
+        if (!tableExistsIn($db, 'vmmdb', 'vmm_warranty_vendors')) {
+            fail('vmm_warranty_vendors is not installed — run docs/sql/vmm_warranty_vendors.sql', 503);
+        }
+        $r = rows($db, "SELECT id, vendor_name AS vendorName, vendor_email AS vendorEmail,
+                               vendor_phone AS vendorPhone, aliases, source
+                        FROM vmmdb.vmm_warranty_vendors
+                        WHERE is_active = 1
+                        ORDER BY vendor_name");
+        foreach ($r as &$x) {
+            $x['aliases'] = ($x['aliases'] === null || $x['aliases'] === '')
+                ? []
+                : array_values(array_filter(array_map('trim', explode(',', $x['aliases']))));
+        }
+        unset($x);
+        ok(['rows' => $r, 'source' => 'vmmdb.vmm_warranty_vendors']);
+
+    case 'vmm-warranty-vendor-save':
+        if ($METHOD !== 'POST') fail('POST required');
+        if (!tableExistsIn($db, 'vmmdb', 'vmm_warranty_vendors')) {
+            fail('vmm_warranty_vendors is not installed — run docs/sql/vmm_warranty_vendors.sql', 503);
+        }
+        $vendorName = trim((string)($body['vendorName'] ?? ''));
+        if (!$vendorName) fail('vendorName is required');
+        $aliases = is_array($body['aliases'] ?? null)
+            ? implode(',', $body['aliases'])
+            : (string)($body['aliases'] ?? '');
+        $vendorEmail = $body['vendorEmail'] ?? null;
+        $vendorPhone = $body['vendorPhone'] ?? null;
+        $source      = $body['source'] ?? 'Manual edit';
+        q($db, "INSERT INTO vmmdb.vmm_warranty_vendors
+                    (vendor_name, vendor_email, vendor_phone, aliases, source, is_active)
+                VALUES (" . sqlList($db, [$vendorName, $vendorEmail, $vendorPhone, $aliases, $source]) . ", 1)
+                ON DUPLICATE KEY UPDATE
+                    vendor_email = COALESCE(NULLIF(VALUES(vendor_email), ''), vendor_email),
+                    vendor_phone = COALESCE(NULLIF(VALUES(vendor_phone), ''), vendor_phone),
+                    aliases      = COALESCE(NULLIF(VALUES(aliases), ''), aliases),
+                    source       = VALUES(source),
+                    is_active    = 1,
+                    updated_at   = NOW()");
+        ok(['row' => [
+            'id'          => $body['id'] ?? $vendorName,
+            'vendorName'  => $vendorName,
+            'vendorEmail' => $vendorEmail,
+            'vendorPhone' => $vendorPhone,
+            'aliases'     => is_array($body['aliases'] ?? null) ? $body['aliases'] : [],
+            'source'      => $source,
+        ]]);
+
+    case 'vmm-warranty-vendors-import':
+        if ($METHOD !== 'POST') fail('POST required');
+        if (!tableExistsIn($db, 'vmmdb', 'vmm_warranty_vendors')) {
+            fail('vmm_warranty_vendors is not installed — run docs/sql/vmm_warranty_vendors.sql', 503);
+        }
+        $input = is_array($body['rows'] ?? null) ? $body['rows'] : [];
+        $values = [];
+        foreach ($input as $row) {
+            $vendorName = trim((string)($row['vendorName'] ?? ''));
+            if (!$vendorName) continue;
+            $aliases = is_array($row['aliases'] ?? null)
+                ? implode(',', $row['aliases'])
+                : (string)($row['aliases'] ?? '');
+            $values[] = '(' . sqlList($db, [
+                $vendorName,
+                $row['vendorEmail'] ?? null,
+                $row['vendorPhone'] ?? null,
+                $aliases,
+                $row['source'] ?? 'CSV import',
+            ]) . ', 1)';
+        }
+        if (!$values) fail('No valid rows to import');
+        q($db, "INSERT INTO vmmdb.vmm_warranty_vendors
+                    (vendor_name, vendor_email, vendor_phone, aliases, source, is_active)
+                VALUES " . implode(',', $values) . "
+                ON DUPLICATE KEY UPDATE
+                    vendor_email = COALESCE(NULLIF(VALUES(vendor_email), ''), vendor_email),
+                    vendor_phone = COALESCE(NULLIF(VALUES(vendor_phone), ''), vendor_phone),
+                    aliases      = COALESCE(NULLIF(VALUES(aliases), ''), aliases),
+                    source       = VALUES(source),
+                    is_active    = 1,
+                    updated_at   = NOW()");
+        ok(['imported' => count($values)]);
 
     case 'vmm-sp-vendors':
         $r = rows($db, "SELECT id, name FROM {$px}vendors WHERE is_deleted='No' AND status='1' ORDER BY name");

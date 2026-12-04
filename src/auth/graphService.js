@@ -1,5 +1,6 @@
 import { msalInstance, loginRequest, SHARED_MAILBOX } from './msalConfig';
 import { AC_VENDOR_MAP, LIFT_VENDOR_MAP, getSmEmail, HO_POC, getVendorEscalation } from './escalationMatrix';
+import { getWarrantyVendorEmail } from '../data/warrantyVendors';
 
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 
@@ -451,11 +452,20 @@ async function sendFromSharedMailbox({ subject, htmlBody, toAddresses, ccAddress
 }
 
 // ── Resolve vendor email for escalation routing ───────────────────────────────
-// Priority: store-specific AMC map → state/city-wise OEM escalation → product OEM.
+// Priority: warranty master (Under Warranty only) → store AMC → OEM matrix.
 // Exported so the UI can preview the same address that sendEscalationEmail uses.
-export function resolveVendorEmail(storeCode, productName, vendorName, storeState, storeCity) {
+export function resolveVendorEmail(storeCode, productName, vendorName, storeState, storeCity, warrantyStatus = '') {
   const prod = (productName || '').toLowerCase().trim();
   const code = (storeCode || '').toUpperCase().trim();
+  const isWarranty = String(warrantyStatus || '').trim().toLowerCase() === 'under warranty';
+
+  // Under Warranty goes to the OEM / brand contact, not the AMC contractor.
+  if (isWarranty) {
+    const warrantyEmail = cleanEmailList(getWarrantyVendorEmail(vendorName));
+    if (warrantyEmail) {
+      return { email: warrantyEmail, name: vendorName || '', source: 'Warranty vendor master' };
+    }
+  }
 
   // AC / Server Room AC → store-specific AMC vendor (most accurate)
   if (prod === 'ac' || prod === 'air conditioner' || prod === 'server room ac') {
@@ -485,14 +495,21 @@ export function resolveVendorEmail(storeCode, productName, vendorName, storeStat
 }
 
 // One routing decision shared by preview, content builder and sender.
-// Priority: manual entry → live store-AMC row → static AMC/OEM matrix → FM fallback.
+// Priority: manual entry → warranty master (Under Warranty) → live store-AMC row
+// → static AMC/OEM matrix → FM fallback.
 function resolveEscalationVendor({
-  storeCode, productName, vendorName, storeState, storeCity,
+  storeCode, productName, vendorName, storeState, storeCity, warrantyStatus = '',
   manualVendorEmail = '', amcVendorEmail = '', amcVendorName = '', amcVendorSource = '',
 }) {
   const manualEmail = cleanEmailList(manualVendorEmail);
   if (manualEmail) {
     return { email: manualEmail, name: vendorName || '', source: 'manual' };
+  }
+  if (String(warrantyStatus || '').trim().toLowerCase() === 'under warranty') {
+    const warrantyEmail = cleanEmailList(getWarrantyVendorEmail(vendorName));
+    if (warrantyEmail) {
+      return { email: warrantyEmail, name: vendorName || '', source: 'Warranty vendor master' };
+    }
   }
   const liveAmcEmail = cleanEmailList(amcVendorEmail);
   if (liveAmcEmail) {
@@ -502,7 +519,7 @@ function resolveEscalationVendor({
       source: amcVendorSource || 'Store AMC vendor',
     };
   }
-  return resolveVendorEmail(storeCode, productName, vendorName, storeState, storeCity);
+  return resolveVendorEmail(storeCode, productName, vendorName, storeState, storeCity, warrantyStatus);
 }
 
 // ── Resolve escalation recipients (exported so form can preview before sending) ─
@@ -510,13 +527,14 @@ export function resolveEscalationRecipients({
   storeCode, storeEmail, storeName, fmEmail, fmName, vendorName, productName, storeState, storeCity,
   clientEmail = '', clientName = '',
   skipSM = false, skipHO = false, skipFM = false,
+  warrantyStatus = '',
   manualVendorEmail = '', amcVendorEmail = '', amcVendorName = '', amcVendorSource = '',
 }) {
   const smEmail = getSmEmail(storeCode);
   const hoPoc   = HO_POC[productName] || HO_POC['DEFAULT'];
 
   const autoVendor          = resolveEscalationVendor({
-    storeCode, productName, vendorName, storeState, storeCity,
+    storeCode, productName, vendorName, storeState, storeCity, warrantyStatus,
     manualVendorEmail, amcVendorEmail, amcVendorName, amcVendorSource,
   });
   const vendorEmail         = autoVendor?.email || '';
@@ -569,6 +587,7 @@ export function buildEscalationEmailContent({
   extraToEmails = [], extraCcEmails = [],
   attachmentLinks = [],
   skipSM = false, skipHO = false, skipFM = false,
+  warrantyStatus = '',
   manualVendorEmail = '', amcVendorEmail = '', amcVendorName = '', amcVendorSource = '',
 }) {
   const nos = complaints.map(c => c.complaintno).join(', ');
@@ -580,7 +599,7 @@ export function buildEscalationEmailContent({
   };
 
   const autoVendor = resolveEscalationVendor({
-    storeCode, productName, vendorName, storeState, storeCity,
+    storeCode, productName, vendorName, storeState, storeCity, warrantyStatus,
     manualVendorEmail, amcVendorEmail, amcVendorName, amcVendorSource,
   });
   const vendorEmail         = autoVendor?.email || '';
@@ -593,7 +612,7 @@ export function buildEscalationEmailContent({
     const resolved = resolveEscalationRecipients({
       storeCode, storeEmail, storeName, fmEmail, fmName,
       clientEmail, clientName,
-      vendorName: vendorNameEffective, productName, storeState, storeCity,
+      vendorName: vendorNameEffective, productName, storeState, storeCity, warrantyStatus,
       skipSM, skipHO, skipFM, manualVendorEmail: vendorEmail,
     });
     toAddresses = resolved.toAddresses;
@@ -682,6 +701,7 @@ export async function sendEscalationEmailDirect({
   extraToEmails = [], extraCcEmails = [],
   attachmentLinks = [],
   skipSM = false, skipHO = false, skipFM = false,
+  warrantyStatus = '',
   manualVendorEmail = '', amcVendorEmail = '', amcVendorName = '', amcVendorSource = '',
 }) {
   const nos = complaints.map(c => c.complaintno).join(', ');
@@ -693,7 +713,7 @@ export async function sendEscalationEmailDirect({
   };
 
   const autoVendor = resolveEscalationVendor({
-    storeCode, productName, vendorName, storeState, storeCity,
+    storeCode, productName, vendorName, storeState, storeCity, warrantyStatus,
     manualVendorEmail, amcVendorEmail, amcVendorName, amcVendorSource,
   });
   const vendorEmail         = autoVendor?.email || '';
@@ -707,7 +727,7 @@ export async function sendEscalationEmailDirect({
     const resolved = resolveEscalationRecipients({
       storeCode, storeEmail, storeName, fmEmail, fmName,
       clientEmail, clientName,
-      vendorName: vendorNameEffective, productName, storeState, storeCity,
+      vendorName: vendorNameEffective, productName, storeState, storeCity, warrantyStatus,
       skipSM, skipHO, skipFM, manualVendorEmail: vendorEmail,
     });
     toAddresses = resolved.toAddresses;

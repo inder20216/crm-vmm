@@ -95,6 +95,22 @@ const AMC_READ_URL = import.meta.env.DEV
 const AMC_WRITE_URL = import.meta.env.DEV
   ? `${APP_BASE}api/amc-vendors`
   : `${PHP}/vmm-amc-vendor-save`;
+const AMC_IMPORT_URL = import.meta.env.DEV
+  ? `${APP_BASE}api/amc-vendors/import`
+  : `${PHP}/vmm-amc-vendors-import`;
+
+// Warranty vendor email master. The dev middleware returns 503 until the
+// vmm_warranty_vendors migration is applied; the UI then falls back to browser
+// storage so routing and editing keep working on demo databases.
+const WARRANTY_READ_URL = import.meta.env.DEV
+  ? `${APP_BASE}api/warranty-vendors`
+  : `${PHP}/vmm-warranty-vendors`;
+const WARRANTY_WRITE_URL = import.meta.env.DEV
+  ? `${APP_BASE}api/warranty-vendors`
+  : `${PHP}/vmm-warranty-vendor-save`;
+const WARRANTY_IMPORT_URL = import.meta.env.DEV
+  ? `${APP_BASE}api/warranty-vendors/import`
+  : `${PHP}/vmm-warranty-vendors-import`;
 
 async function fetchAmcVendors() {
   const r = await fetch(AMC_READ_URL);
@@ -112,6 +128,49 @@ async function saveAmcVendorRow(row) {
   const data = await r.json().catch(() => ({}));
   if (!r.ok || data.success === false) throw new Error(data.error || `AMC save failed: ${r.status}`);
   return data.row || row;
+}
+
+async function importAmcVendorRows(rows) {
+  const r = await fetch(AMC_IMPORT_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ rows }),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok || data.success === false) throw new Error(data.error || `AMC import failed: ${r.status}`);
+  return data;
+}
+
+async function fetchWarrantyVendors() {
+  const r = await fetch(WARRANTY_READ_URL);
+  if (!r.ok) {
+    const data = await r.json().catch(() => ({}));
+    throw new Error(data.error || `vmm-warranty-vendors failed: ${r.status}`);
+  }
+  const data = await r.json();
+  return data.rows || [];
+}
+
+async function saveWarrantyVendorRow(row) {
+  const r = await fetch(WARRANTY_WRITE_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(row),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok || data.success === false) throw new Error(data.error || `Warranty save failed: ${r.status}`);
+  return data.row || row;
+}
+
+async function importWarrantyVendorRows(rows) {
+  const r = await fetch(WARRANTY_IMPORT_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ rows }),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok || data.success === false) throw new Error(data.error || `Warranty import failed: ${r.status}`);
+  return data;
 }
 
 // Build a Teams Adaptive Card payload from the same recipient resolution used
@@ -166,6 +225,12 @@ export const vmm = {
   // Store-wise AMC vendors now come from vmmdb.vmm_amc_vendors.
   getAmcVendors:      ()       => fetchAmcVendors(),
   saveAmcVendor:      (row)    => saveAmcVendorRow(row),
+  importAmcVendors:   (rows)   => importAmcVendorRows(rows),
+  // Warranty / OEM brand email master used by the Warranty vendor screen and
+  // Under Warranty escalation routing.
+  getWarrantyVendors: ()       => fetchWarrantyVendors(),
+  saveWarrantyVendor: (row)    => saveWarrantyVendorRow(row),
+  importWarrantyVendors: (rows) => importWarrantyVendorRows(rows),
   getEscalationMatrix: (params = {})        => get(SQL, 'vmm-sp-escalation-matrix', params),
   logComplaint:        (data)   => post(SQL, 'vmm-log-complaint',           data),
   polishRemarks:       (text)   => post(BASE, 'vmm-ai-polish',              { text }),
