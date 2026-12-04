@@ -386,6 +386,7 @@ export async function replyOnThread({ messageId, htmlBody, toEmail, ccEmails }) 
 
 // ── Categorize/tag email ──────────────────────────────────────────────────────
 export async function categorizeEmail(messageId, categories) {
+  if (DEMO_MODE) return { success: true, demo: true };
   const token = await getAccessToken();
   const mailbox = encodeURIComponent(SHARED_MAILBOX);
 
@@ -400,6 +401,7 @@ export async function categorizeEmail(messageId, categories) {
 
 // ── Mark as read ──────────────────────────────────────────────────────────────
 export async function markAsRead(messageId) {
+  if (DEMO_MODE) return { success: true, demo: true };
   const token = await getAccessToken();
   const mailbox = encodeURIComponent(SHARED_MAILBOX);
 

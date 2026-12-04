@@ -666,6 +666,14 @@ function vmmDemoSqlApi(env) {
         if (params.to) { where.push('c.created <= ?'); values.push(`${params.to} 23:59:59`) }
         if (params.status) { where.push('l.status=?'); values.push(params.status) }
         if (params.edc) { where.push('esc.closuredate <= ?'); values.push(`${params.edc} 23:59:59`) }
+        const limit  = Math.min(Math.max(parseInt(params.limit, 10) || 500, 1), 500)
+        const offset = Math.max(parseInt(params.offset, 10) || 0, 0)
+        const totalRow = await one(`
+          SELECT COUNT(*) AS cnt
+          FROM ${PX}complaints c
+          JOIN ${PX}complaintstores s ON s.id=c.storerefid AND s.is_deleted='No'
+          ${latestLogJoin} ${latestEscJoin}
+          WHERE ${where.join(' AND ')}`, values)
         const complaints = await all(`
           SELECT c.id, c.complaintno, c.productname, c.vendorname, c.created,
                  s.storecode, s.storename, s.fmname,
@@ -674,8 +682,8 @@ function vmmDemoSqlApi(env) {
           FROM ${PX}complaints c
           JOIN ${PX}complaintstores s ON s.id=c.storerefid AND s.is_deleted='No'
           ${latestLogJoin} ${latestEscJoin}
-          WHERE ${where.join(' AND ')} ORDER BY c.id DESC LIMIT 500`, values)
-        return ok(res, { complaints })
+          WHERE ${where.join(' AND ')} ORDER BY c.id DESC LIMIT ? OFFSET ?`, [...values, limit, offset])
+        return ok(res, { complaints, total: Number(totalRow?.cnt || 0) })
       }
 
       case 'vmm-complaint-detail': {
@@ -710,11 +718,21 @@ function vmmDemoSqlApi(env) {
         const escalated = await one(`
           SELECT COUNT(*) AS cnt FROM ${PX}complaints c ${latestLogJoin}
           WHERE c.is_deleted='No' AND l.status='Escalated'`)
+        const edcsPending = await one(`
+          SELECT COUNT(*) AS cnt FROM ${PX}complaints c ${latestLogJoin} ${latestEscJoin}
+          WHERE c.is_deleted='No' AND l.status NOT IN ('Closed') AND esc.closuredate < NOW()`)
+        const stats = {
+          totalLogged: Number(logged?.cnt || 0),
+          escalated:   Number(escalated?.cnt || 0),
+          closed:      Number(closed?.cnt || 0),
+          edcsPending: Number(edcsPending?.cnt || 0),
+        }
         return ok(res, {
-          logged: Number(logged?.cnt || 0),
+          ...stats,
+          logged: stats.totalLogged,
           open: Number(open?.cnt || 0),
-          closed: Number(closed?.cnt || 0),
-          escalated: Number(escalated?.cnt || 0),
+          stats,
+          productivity: [],
         })
       }
 
