@@ -1227,6 +1227,33 @@ export default function CaseLoggingForm() {
                       />
                       {errors.contactNumber && <p className="err-msg">{errors.contactNumber}</p>}
                     </div>
+
+                    {/* Recent complaints for this store */}
+                    {(loadingRecent || recentComplaints.length > 0) && (
+                      <div className="rcl-wrap">
+                        <div className="rcl-title">
+                          Recent complaints — {form.storeName || form.storeCode || ''}
+                          {recentComplaints.length > 0 && (
+                            <span className="rcl-count">{recentComplaints.length}</span>
+                          )}
+                        </div>
+                        {loadingRecent ? (
+                          <p className="rcl-loading">Loading…</p>
+                        ) : (
+                          <div className="rcl-rows">
+                            {recentComplaints.map((c, idx) => (
+                              <div key={idx} className="rcl-row">
+                                <span className="rcl-no">{c.complaintno || `#${c.complaintid}`}</span>
+                                <span className="rcl-product" title={c.productname}>{c.productname || '—'}</span>
+                                <span className="rcl-nature" title={c.natureofproblem}>{c.natureofproblem || '—'}</span>
+                                <span className={`rcl-status rcl-s-${(c.status || 'unknown').toLowerCase().replace(/[\s/]+/g, '-')}`}>{c.status || '—'}</span>
+                                <span className="rcl-date">{c.created ? new Date(c.created).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : '—'}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </>
                 )}
                 {i === 1 && (
