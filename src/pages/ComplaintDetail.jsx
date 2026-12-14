@@ -231,7 +231,7 @@ export default function ComplaintDetail() {
       : updAction === 'not-connected' ? 'Not Connected'
       : updAction === 'close'         ? updStatus
       : (data.complaint?.current_status || 'Open');
-    if (!updEdc) { showUpdMsg('Date of closure (EDC) is required', 'err'); return; }
+    if (!updEdc && updAction !== 'note') { showUpdMsg('Date of closure (EDC) is required', 'err'); return; }
     if (updAction === 'escalate' && (escEmailMode === 'reply' || escEmailMode === 'new') && !escBody.trim()) {
       showUpdMsg('Please write the email message before submitting', 'err'); return;
     }
@@ -277,6 +277,15 @@ export default function ComplaintDetail() {
             delaySub:       updDelaySub,
             newClosureDate: updEdc || '',
             closureStatus:  effectiveStatus,
+          });
+        } else if (updAction === 'note') {
+          res = await vmm.updateComplaint({
+            ...basePayload,
+            followupMethod: 'Note',
+            delayMain:      '',
+            delaySub:       '',
+            newClosureDate: '',
+            closureStatus:  '',
           });
         } else if (updAction === 'escalate') {
           const _toEmail = escToEmail.trim();
@@ -661,6 +670,7 @@ export default function ComplaintDetail() {
                   { key: 'escalate',      label: '↑ Escalate',      color: '#d97706' },
                   { key: 'not-connected', label: '📵 Not Connected', color: '#7c3aed' },
                   { key: 'close',         label: '✓ Close',         color: '#16a34a' },
+                  { key: 'note',          label: '📝 Add Note Only', color: '#0369a1' },
                 ].map(({ key, label, color }) => (
                   <button key={key}
                     onClick={() => {
@@ -990,7 +1000,7 @@ export default function ComplaintDetail() {
                   className={`cd-uf-submit cd-uf-submit-${updAction === 'escalate' ? 'escalated' : updAction === 'close' ? 'closed' : updAction === 'not-connected' ? 'escalated' : 'open'}`}
                   onClick={() => {
                     if (!updRemarks.trim()) { showUpdMsg('Remarks are required', 'err'); return; }
-                    if (!updEdc) { showUpdMsg('Date of closure (EDC) is required', 'err'); return; }
+                    if (!updEdc && updAction !== 'note') { showUpdMsg('Date of closure (EDC) is required', 'err'); return; }
                     setConfirmPending(true);
                   }}
                   disabled={updating}>

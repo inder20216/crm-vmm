@@ -84,7 +84,7 @@ export default function FollowUp() {
   const [filter, setFilter]         = useState('all');
   const [search, setSearch]         = useState('');
   const [dateFilter, setDateFilter] = useState('');
-  const [sortOrder, setSortOrder]   = useState('newest');
+  const [sortOrder, setSortOrder]   = useState('oldest');
   const [submitting, setSubmitting] = useState(false);
   const [toast, setToast]           = useState(null);
   const [logs, setLogs]             = useState([]);
@@ -341,7 +341,7 @@ export default function FollowUp() {
       const bncEdc = tomorrow.toISOString().split('T')[0];
       const res = await vmm.bulkNotConnected({
         complaintIds: ids,
-        remarks: 'Called - Not Connected',
+        remarks: 'Call initiated however could not be connected. Hence, we have sent a followup email for status update',
         uid: currentUser?.id || 1,
         newClosureDate: bncEdc,
         mobileCalled,
@@ -360,7 +360,7 @@ export default function FollowUp() {
         });
         const idSet = new Set(ids);
         const bncDaysOverdue = Math.round((new Date().setHours(0,0,0,0) - new Date(bncEdc).setHours(0,0,0,0)) / 86400000);
-        setComplaints(prev => prev.map(c => idSet.has(c.id) ? { ...c, current_status: 'Not Connected', nc_count: (c.nc_count || 0) + 1, closuredate: bncEdc, days_overdue: bncDaysOverdue } : c));
+        setComplaints(prev => prev.map(c => idSet.has(c.id) ? { ...c, current_status: 'Not Connected', nc_count: (c.nc_count || 0) + 1, closuredate: bncEdc, days_overdue: bncDaysOverdue, last_remark: 'Call initiated however could not be connected. Hence, we have sent a followup email for status update' } : c));
         setStoreComplaints([]);
         setLogsLoading(true);
         vmm.getComplaintDetail(selected.id)
@@ -492,7 +492,7 @@ export default function FollowUp() {
       await vmm.notConnected({
         complaintId:    c.id,
         complaintno:    c.complaintno,
-        remarks:        isRedialRef.current ? 'Called - Not Connected (Redial)' : 'Called - Not Connected',
+        remarks:        'Call initiated however could not be connected. Hence, we have sent a followup email for status update',
         uid:            currentUser?.id || 1,
         newClosureDate: bncEdc,
         suppressEmail:  isRedialRef.current,
@@ -500,7 +500,8 @@ export default function FollowUp() {
         mobileCalled:   dialedPhoneRef.current || '',
         txnId:          txnIdRef.current || '',
       });
-      const upd = { current_status: 'Not Connected', nc_count: (c.nc_count || 0) + 1, closuredate: bncEdc };
+      const ncRemark = 'Call initiated however could not be connected. Hence, we have sent a followup email for status update';
+      const upd = { current_status: 'Not Connected', nc_count: (c.nc_count || 0) + 1, closuredate: bncEdc, last_remark: ncRemark };
       setComplaints(prev         => prev.map(x => x.id === c.id ? { ...x, ...upd } : x));
       setAssignedComplaints(prev => prev.map(x => x.id === c.id ? { ...x, ...upd } : x));
       setSelected(prev           => prev?.id === c.id ? { ...prev, ...upd } : prev);
@@ -796,7 +797,7 @@ export default function FollowUp() {
         res = await vmm.notConnected({
           complaintId: selected.id,
           complaintno: selected.complaintno,
-          remarks: 'Called - Not Connected',
+          remarks: 'Call initiated however could not be connected. Hence, we have sent a followup email for status update',
           uid,
           txnId,
           mobileCalled,
@@ -895,8 +896,8 @@ export default function FollowUp() {
             setSelected(null);
           }
         } else if (action === 'Updated') {
-          // Update EDC: keep complaint in list, update closuredate in local state
-          const edcUpdate = { closuredate: newEdc };
+          // Update EDC: keep complaint in list, update closuredate + last remark in local state
+          const edcUpdate = { closuredate: newEdc, last_remark: remarks, last_delay_main: delayMain, last_delay_sub: delaySub };
           setComplaints(prev       => prev.map(c => c.id !== doneId ? c : { ...c, ...edcUpdate }));
           setAssignedComplaints(prev => prev.map(c => c.id !== doneId ? c : { ...c, ...edcUpdate }));
           setSelected(prev => prev ? { ...prev, ...edcUpdate } : null);

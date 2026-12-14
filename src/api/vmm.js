@@ -80,7 +80,10 @@ export const vmm = {
   dashboardStats:    (params = {}) => get(PHP, 'vmm-dashboard-stats', params),
   getComplaintDetail:(ref)    => get(PHP, 'vmm-complaint-detail',   { no: ref }),
   getUserRole:  (email)  => get(PHP, 'vmm-user-role',   { email }),
-  lookupCaller: (mobile) => get(PHP, 'vmm-sparktg-inbound', { mobile }),
+  lookupCaller:     (mobile) => get(PHP,  'vmm-sparktg-inbound',  { mobile }),
+  addEmployee:      (data)   => post(PHP, 'vmm-add-employee',     data),
+  listEmployees:    ()       => get(PHP,  'vmm-employees-list'),
+  updateEmployee:   (data)   => post(PHP, 'vmm-update-employee',  data),
   getFollowUpComplaints: ()         => get(PHP,  'vmm-followup-complaints'),
   getStoreFollowups:    (code)     => get(PHP,  'vmm-store-followups',    { storecode: code }),
   getStoreEmployees:    (code)     => get(PHP,  'vmm-store-employees',    { storecode: code }),
@@ -140,4 +143,24 @@ export const vmm = {
 
   // ── Reports ──────────────────────────────────────────
   getReports:        ()       => get(BASE, 'vmm-reports'),
+
+  // ── Store Vendor Master ──────────────────────────────
+  svList:        (params = {})  => get(PHP,  'vmm-sv-list',       params),
+  svSave:        (data)         => post(PHP, 'vmm-sv-save',       data),
+  svDelete:      (id)           => post(PHP, 'vmm-sv-delete',     { id }),
+  svImport:      (rows)         => post(PHP, 'vmm-sv-import',     { rows }),
+  svForStore:    (store, product, contract = 'AMC') =>
+                                   get(PHP, 'vmm-sv-for-store', { store, product, contract }),
+
+  // ── Vendor Contacts — escalation matrix ─────────────────────────────────
+  vcList:        (params = {})  => get(PHP,  'vmm-vc-list',       params),
+  vcSave:        (data)         => post(PHP, 'vmm-vc-save',       data),
+  vcDelete:      (id)           => post(PHP, 'vmm-vc-delete',     { id }),
+  vcImport:      (rows)         => post(PHP, 'vmm-vc-import',     { rows }),
+
+  // ── Missed Calls — Recent Missed / 2nd Round ─────────────────────────────
+  callEvent:         (data) => post(PHP, 'vmm-call-event',         data),
+  getMissedCalls:    ()     => get(PHP,  'vmm-missed-calls').then(r => r.calls || []),
+  getMissedCallClaims: ()   => get(PHP,  'vmm-missed-call-claims').then(r => r.claims || []),
+  claimMissedCall: (data)   => post(PHP, 'vmm-claim-missed-call', data),
 };

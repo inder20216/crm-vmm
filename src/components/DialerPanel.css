@@ -148,7 +148,31 @@
 .dp-cstatus { font-size: 10px; background: #fef9c3; color: #92400e; border-radius: 4px; padding: 1px 5px; font-weight: 600; flex-shrink: 0; }
 
 .dp-no-complaints  { margin-top: 8px; font-size: 12px; color: #94a3b8; font-style: italic; padding: 0 0 8px; }
-.dp-caller-unknown { padding: 10px 16px; font-size: 12px; color: #94a3b8; font-style: italic; }
+.dp-caller-unknown { padding: 10px 16px; font-size: 12px; color: #94a3b8; display: flex; flex-direction: column; gap: 8px; }
+.dp-reg-trigger {
+  align-self: flex-start; padding: 5px 12px; border: 1px solid #7c3aed; border-radius: 6px;
+  background: #fff; color: #7c3aed; font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.dp-reg-trigger:hover { background: #f5f3ff; }
+
+.dp-reg-form { padding: 10px 14px; display: flex; flex-direction: column; gap: 7px; }
+.dp-reg-title { font-size: 12px; font-weight: 700; color: #1e293b; margin-bottom: 2px; }
+.dp-reg-input {
+  width: 100%; padding: 6px 10px; border: 1.5px solid #e2e8f0; border-radius: 6px;
+  font-size: 12px; outline: none; box-sizing: border-box;
+}
+.dp-reg-input:focus { border-color: #7c3aed; }
+.dp-reg-error { font-size: 11px; color: #dc2626; background: #fef2f2; padding: 5px 8px; border-radius: 5px; }
+.dp-reg-actions { display: flex; gap: 8px; margin-top: 2px; }
+.dp-reg-btn-cancel {
+  flex: 1; padding: 6px; border: 1px solid #e2e8f0; border-radius: 6px;
+  background: #fff; color: #64748b; font-size: 12px; cursor: pointer;
+}
+.dp-reg-btn-save {
+  flex: 2; padding: 6px; border: none; border-radius: 6px;
+  background: #7c3aed; color: #fff; font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.dp-reg-btn-save:disabled { opacity: .6; cursor: not-allowed; }
 
 /* ── Click-to-call button (used inline next to phone numbers) ────────── */
 .ctc-btn {

@@ -61,6 +61,17 @@ function insertAvailable($db, $table, $data) {
     q($db, "INSERT INTO `$table` (" . implode(',', $cols) . ") VALUES (" . implode(',', $vals) . ")");
     return mysqli_insert_id($db);
 }
+function tableExistsIn($db, $schema, $table) {
+    $schema = mysqli_real_escape_string($db, $schema);
+    $table  = mysqli_real_escape_string($db, $table);
+    $r = mysqli_query($db, "SHOW TABLES FROM `$schema` LIKE '$table'");
+    return $r && mysqli_num_rows($r) > 0;
+}
+function sqlList($db, $values) {
+    return implode(',', array_map(function ($v) use ($db) {
+        return ($v === null || $v === '') ? 'NULL' : "'" . e($db, $v) . "'";
+    }, $values));
+}
 
 // ── Route ─────────────────────────────────────────────────────────────────────
 $uri    = trim(parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), '/');
@@ -176,6 +187,552 @@ try {
         } else {
             fail("Unknown sheet: $sheet", 404);
         }
+
+    // ── AMC vendor management (production vmmdb) ─────────────────────────────
+    case 'vmm-amc-vendors':
+        $r = rows($db, "SELECT store_code       AS storeCode,
+                               store_name       AS storeName,
+                               service_type     AS serviceType,
+                               vendor_name      AS vendorName,
+                               vendor_email     AS vendorEmail,
+                               vendor_phone     AS vendorPhone
+                        FROM vmmdb.vmm_amc_vendors
+                        WHERE is_active = 1
+                        ORDER BY FIELD(service_type, 'AC AMC', 'Lift AMC', 'Pest Control AMC'), store_code");
+        foreach ($r as &$x) { $x['id'] = $x['serviceType'] . '|' . $x['storeCode']; }
+        unset($x);
+        ok(['rows' => $r, 'source' => 'vmmdb.vmm_amc_vendors']);
+
+    case 'vmm-amc-vendor-save':
+        if ($METHOD !== 'POST') fail('POST required');
+        $storeCode   = strtoupper(trim($body['storeCode']   ?? ''));
+        $serviceType = trim($body['serviceType'] ?? '');
+        $vendorName  = trim($body['vendorName']  ?? '');
+        if (!$storeCode || !in_array($serviceType, ['AC AMC', 'Lift AMC', 'Pest Control AMC'], true) || !$vendorName) {
+            fail('storeCode, serviceType and vendorName are required');
+        }
+        $storeName   = $body['storeName']   ?? null;
+        $vendorEmail = $body['vendorEmail'] ?? null;
+        $vendorPhone = $body['vendorPhone'] ?? null;
+        $stmt = mysqli_prepare($db, "UPDATE vmmdb.vmm_amc_vendors
+            SET store_name = ?, vendor_name = ?, vendor_email = ?, vendor_phone = ?, updated_at = NOW()
+            WHERE store_code = ? AND service_type = ?");
+        if (!$stmt) fail('Could not prepare AMC update');
+        mysqli_stmt_bind_param($stmt, 'ssssss', $storeName, $vendorName, $vendorEmail, $vendorPhone, $storeCode, $serviceType);
+        mysqli_stmt_execute($stmt);
+        if (mysqli_stmt_affected_rows($stmt) === 0) {
+            mysqli_stmt_close($stmt);
+            fail('AMC vendor row not found', 404);
+        }
+        mysqli_stmt_close($stmt);
+        ok(['row' => [
+            'id'          => $serviceType . '|' . $storeCode,
+            'storeCode'   => $storeCode,
+            'storeName'   => $storeName,
+            'serviceType' => $serviceType,
+            'vendorName'  => $vendorName,
+            'vendorEmail' => $vendorEmail,
+            'vendorPhone' => $vendorPhone,
+        ]]);
+
+    case 'vmm-amc-vendors-import':
+        if ($METHOD !== 'POST') fail('POST required');
+        $input = is_array($body['rows'] ?? null) ? $body['rows'] : [];
+        $values = [];
+        foreach ($input as $row) {
+            $storeCode   = strtoupper(trim((string)($row['storeCode']   ?? '')));
+            $serviceType = trim((string)($row['serviceType'] ?? ''));
+            $vendorName  = trim((string)($row['vendorName']  ?? ''));
+            if (!$storeCode || !in_array($serviceType, ['AC AMC', 'Lift AMC', 'Pest Control AMC'], true) || !$vendorName) continue;
+            $values[] = '(' . sqlList($db, [
+                $storeCode,
+                $row['storeName']   ?? null,
+                $serviceType,
+                $vendorName,
+                $row['vendorEmail'] ?? null,
+                $row['vendorPhone'] ?? null,
+            ]) . ')';
+        }
+        if (!$values) fail('No valid rows to import');
+        q($db, "INSERT INTO vmmdb.vmm_amc_vendors
+                    (store_code, store_name, service_type, vendor_name, vendor_email, vendor_phone, is_active)
+                VALUES " . implode(',', $values) . "
+                ON DUPLICATE KEY UPDATE
+                    store_name   = COALESCE(NULLIF(VALUES(store_name), ''), store_name),
+                    vendor_name  = VALUES(vendor_name),
+                    vendor_email = COALESCE(NULLIF(VALUES(vendor_email), ''), vendor_email),
+                    vendor_phone = COALESCE(NULLIF(VALUES(vendor_phone), ''), vendor_phone),
+                    is_active    = 1,
+                    updated_at   = NOW()");
+        ok(['imported' => count($values)]);
+
+    // ── Warranty / OEM vendor master (production vmmdb) ────────────────────────
+    case 'vmm-warranty-vendors':
+        if (!tableExistsIn($db, 'vmmdb', 'vmm_warranty_vendors')) {
+            fail('vmm_warranty_vendors is not installed — run docs/sql/vmm_warranty_vendors.sql', 503);
+        }
+        $r = rows($db, "SELECT id, vendor_name AS vendorName, vendor_email AS vendorEmail,
+                               vendor_phone AS vendorPhone, aliases, source
+                        FROM vmmdb.vmm_warranty_vendors
+                        WHERE is_active = 1
+                        ORDER BY vendor_name");
+        foreach ($r as &$x) {
+            $x['aliases'] = ($x['aliases'] === null || $x['aliases'] === '')
+                ? []
+                : array_values(array_filter(array_map('trim', explode(',', $x['aliases']))));
+        }
+        unset($x);
+        ok(['rows' => $r, 'source' => 'vmmdb.vmm_warranty_vendors']);
+
+    case 'vmm-warranty-vendor-save':
+        if ($METHOD !== 'POST') fail('POST required');
+        if (!tableExistsIn($db, 'vmmdb', 'vmm_warranty_vendors')) {
+            fail('vmm_warranty_vendors is not installed — run docs/sql/vmm_warranty_vendors.sql', 503);
+        }
+        $vendorName = trim((string)($body['vendorName'] ?? ''));
+        if (!$vendorName) fail('vendorName is required');
+        $aliases = is_array($body['aliases'] ?? null)
+            ? implode(',', $body['aliases'])
+            : (string)($body['aliases'] ?? '');
+        $vendorEmail = $body['vendorEmail'] ?? null;
+        $vendorPhone = $body['vendorPhone'] ?? null;
+        $source      = $body['source'] ?? 'Manual edit';
+        q($db, "INSERT INTO vmmdb.vmm_warranty_vendors
+                    (vendor_name, vendor_email, vendor_phone, aliases, source, is_active)
+                VALUES (" . sqlList($db, [$vendorName, $vendorEmail, $vendorPhone, $aliases, $source]) . ", 1)
+                ON DUPLICATE KEY UPDATE
+                    vendor_email = COALESCE(NULLIF(VALUES(vendor_email), ''), vendor_email),
+                    vendor_phone = COALESCE(NULLIF(VALUES(vendor_phone), ''), vendor_phone),
+                    aliases      = COALESCE(NULLIF(VALUES(aliases), ''), aliases),
+                    source       = VALUES(source),
+                    is_active    = 1,
+                    updated_at   = NOW()");
+        ok(['row' => [
+            'id'          => $body['id'] ?? $vendorName,
+            'vendorName'  => $vendorName,
+            'vendorEmail' => $vendorEmail,
+            'vendorPhone' => $vendorPhone,
+            'aliases'     => is_array($body['aliases'] ?? null) ? $body['aliases'] : [],
+            'source'      => $source,
+        ]]);
+
+    case 'vmm-warranty-vendors-import':
+        if ($METHOD !== 'POST') fail('POST required');
+        if (!tableExistsIn($db, 'vmmdb', 'vmm_warranty_vendors')) {
+            fail('vmm_warranty_vendors is not installed — run docs/sql/vmm_warranty_vendors.sql', 503);
+        }
+        $input = is_array($body['rows'] ?? null) ? $body['rows'] : [];
+        $values = [];
+        foreach ($input as $row) {
+            $vendorName = trim((string)($row['vendorName'] ?? ''));
+            if (!$vendorName) continue;
+            $aliases = is_array($row['aliases'] ?? null)
+                ? implode(',', $row['aliases'])
+                : (string)($row['aliases'] ?? '');
+            $values[] = '(' . sqlList($db, [
+                $vendorName,
+                $row['vendorEmail'] ?? null,
+                $row['vendorPhone'] ?? null,
+                $aliases,
+                $row['source'] ?? 'CSV import',
+            ]) . ', 1)';
+        }
+        if (!$values) fail('No valid rows to import');
+        q($db, "INSERT INTO vmmdb.vmm_warranty_vendors
+                    (vendor_name, vendor_email, vendor_phone, aliases, source, is_active)
+                VALUES " . implode(',', $values) . "
+                ON DUPLICATE KEY UPDATE
+                    vendor_email = COALESCE(NULLIF(VALUES(vendor_email), ''), vendor_email),
+                    vendor_phone = COALESCE(NULLIF(VALUES(vendor_phone), ''), vendor_phone),
+                    aliases      = COALESCE(NULLIF(VALUES(aliases), ''), aliases),
+                    source       = VALUES(source),
+                    is_active    = 1,
+                    updated_at   = NOW()");
+        ok(['imported' => count($values)]);
+
+    // ── Store Vendor Master (unified: AC / Lift / Pest / Sensormatic / Fire) ──────
+    case 'vmm-sv-list':
+        if (!tableExistsIn($db, 'vmmdb', 'vmm_store_vendors'))
+            fail('vmm_store_vendors not installed — run docs/sql/vmm_store_vendors.sql', 503);
+        $where = ["is_active = 1"];
+        if (!empty($GET['product']))  $where[] = "product_type  = '" . e($db,$GET['product'])  . "'";
+        if (!empty($GET['contract'])) $where[] = "contract_type = '" . e($db,$GET['contract']) . "'";
+        if (!empty($GET['state']))    $where[] = "state         = '" . e($db,$GET['state'])    . "'";
+        if (!empty($GET['search'])) {
+            $s = e($db,$GET['search']);
+            $where[] = "(store_code LIKE '%$s%' OR store_name LIKE '%$s%' OR vendor_name LIKE '%$s%' OR state LIKE '%$s%' OR region LIKE '%$s%')";
+        }
+        $wClause = implode(' AND ', $where);
+        $r = rows($db, "SELECT id, store_code, store_name, state, region, product_type, contract_type,
+                               vendor_name, vendor_email, vendor_contact, vendor_mobile,
+                               amc_start, amc_end, notes, is_active, updated_at
+                        FROM vmmdb.vmm_store_vendors
+                        WHERE $wClause
+                        ORDER BY product_type, state, store_code");
+        ok(['rows' => $r, 'total' => count($r)]);
+
+    case 'vmm-sv-save':
+        if ($METHOD !== 'POST') fail('POST required');
+        if (!tableExistsIn($db, 'vmmdb', 'vmm_store_vendors'))
+            fail('vmm_store_vendors not installed — run docs/sql/vmm_store_vendors.sql', 503);
+        $productType = trim((string)($body['product_type'] ?? ''));
+        $vendorName  = trim((string)($body['vendor_name']  ?? ''));
+        if (!$productType || !$vendorName) fail('product_type and vendor_name are required');
+        $id = intval($body['id'] ?? 0);
+        $fields = ['store_code','store_name','state','region','product_type','contract_type',
+                   'vendor_name','vendor_email','vendor_contact','vendor_mobile','amc_start','amc_end','notes'];
+        $sets = [];
+        foreach ($fields as $f) {
+            $v = $body[$f] ?? null;
+            $sets[] = "`$f` = " . (($v === null || $v === '') ? 'NULL' : "'" . e($db,(string)$v) . "'");
+        }
+        $sets[] = "is_active = 1, updated_at = NOW()";
+        $setSql = implode(', ', $sets);
+        if ($id > 0) {
+            q($db, "UPDATE vmmdb.vmm_store_vendors SET $setSql WHERE id = $id");
+            ok(['id' => $id]);
+        } else {
+            q($db, "INSERT INTO vmmdb.vmm_store_vendors SET $setSql");
+            ok(['id' => mysqli_insert_id($db)]);
+        }
+
+    case 'vmm-sv-delete':
+        if ($METHOD !== 'POST') fail('POST required');
+        if (!tableExistsIn($db, 'vmmdb', 'vmm_store_vendors'))
+            fail('vmm_store_vendors not installed — run docs/sql/vmm_store_vendors.sql', 503);
+        $id = intval($body['id'] ?? 0);
+        if (!$id) fail('id required');
+        q($db, "UPDATE vmmdb.vmm_store_vendors SET is_active=0, updated_at=NOW() WHERE id=$id");
+        ok(['deleted' => $id]);
+
+    case 'vmm-sv-import':
+        if ($METHOD !== 'POST') fail('POST required');
+        if (!tableExistsIn($db, 'vmmdb', 'vmm_store_vendors'))
+            fail('vmm_store_vendors not installed — run docs/sql/vmm_store_vendors.sql', 503);
+        $input = is_array($body['rows'] ?? null) ? $body['rows'] : [];
+        if (!$input) fail('No rows provided');
+        $inserted = 0; $updated = 0; $skipped = 0;
+        foreach ($input as $row) {
+            $pt = trim((string)($row['product_type'] ?? ''));
+            $vn = trim((string)($row['vendor_name']  ?? ''));
+            if (!$pt || !$vn) { $skipped++; continue; }
+            $sc  = e($db, $row['store_code']    ?? '');
+            $sn  = e($db, $row['store_name']    ?? '');
+            $st  = e($db, $row['state']         ?? '');
+            $reg = e($db, $row['region']        ?? '');
+            $ct  = e($db, $row['contract_type'] ?? 'AMC');
+            $vpt = e($db, $pt);
+            $vnn = e($db, $vn);
+            $ve  = e($db, $row['vendor_email']   ?? '');
+            $vc  = e($db, $row['vendor_contact'] ?? '');
+            $vm  = e($db, $row['vendor_mobile']  ?? '');
+            $as  = e($db, $row['amc_start']      ?? '');
+            $ae  = e($db, $row['amc_end']        ?? '');
+            $nt  = e($db, $row['notes']          ?? '');
+            $scVal  = $sc  ? "'$sc'"  : 'NULL';
+            $snVal  = $sn  ? "'$sn'"  : 'NULL';
+            $stVal  = $st  ? "'$st'"  : 'NULL';
+            $regVal = $reg ? "'$reg'" : 'NULL';
+            $veVal  = $ve  ? "'$ve'"  : 'NULL';
+            $vcVal  = $vc  ? "'$vc'"  : 'NULL';
+            $vmVal  = $vm  ? "'$vm'"  : 'NULL';
+            $asVal  = $as  ? "'$as'"  : 'NULL';
+            $aeVal  = $ae  ? "'$ae'"  : 'NULL';
+            $ntVal  = $nt  ? "'$nt'"  : 'NULL';
+            $r = mysqli_query($db,
+                "INSERT INTO vmmdb.vmm_store_vendors
+                    (store_code, store_name, state, region, product_type, contract_type,
+                     vendor_name, vendor_email, vendor_contact, vendor_mobile, amc_start, amc_end, notes, is_active)
+                 VALUES ($scVal,$snVal,$stVal,$regVal,'$vpt','$ct','$vnn',$veVal,$vcVal,$vmVal,$asVal,$aeVal,$ntVal,1)
+                 ON DUPLICATE KEY UPDATE
+                    store_name=COALESCE(NULLIF('$sn',''),store_name),
+                    vendor_name='$vnn',
+                    vendor_email=COALESCE(NULLIF('$ve',''),vendor_email),
+                    vendor_contact=COALESCE(NULLIF('$vc',''),vendor_contact),
+                    vendor_mobile=COALESCE(NULLIF('$vm',''),vendor_mobile),
+                    amc_start=COALESCE(NULLIF('$as',''),amc_start),
+                    amc_end=COALESCE(NULLIF('$ae',''),amc_end),
+                    notes=COALESCE(NULLIF('$nt',''),notes),
+                    is_active=1, updated_at=NOW()");
+            if (!$r) { $skipped++; continue; }
+            mysqli_affected_rows($db) === 1 ? $inserted++ : $updated++;
+        }
+        ok(['inserted' => $inserted, 'updated' => $updated, 'skipped' => $skipped]);
+
+    case 'vmm-sv-for-store':
+        if (!tableExistsIn($db, 'vmmdb', 'vmm_store_vendors'))
+            fail('vmm_store_vendors not installed — run docs/sql/vmm_store_vendors.sql', 503);
+        $sc = e($db, $GET['store']   ?? '');
+        $pt = e($db, $GET['product'] ?? '');
+        $ct = e($db, $GET['contract'] ?? 'AMC');
+        if (!$sc || !$pt) fail('store and product are required');
+        $r = row($db, "SELECT vendor_name, vendor_email, vendor_contact, vendor_mobile, amc_start, amc_end
+                       FROM vmmdb.vmm_store_vendors
+                       WHERE store_code='$sc' AND product_type='$pt' AND contract_type='$ct' AND is_active=1
+                       LIMIT 1");
+        ok(['vendor' => $r]);
+
+    // ── Vendor Contacts — escalation matrix (vmm_vendor_contacts) ─────────────
+    case 'vmm-vc-list':
+        if (!tableExistsIn($db, 'vmmdb', 'vmm_vendor_contacts')) fail('vmm_vendor_contacts not found', 503);
+        $where = ["is_active=1"];
+        if (!empty($GET['vendor']))  $where[] = "vendor_name LIKE '%" . e($db,$GET['vendor'])  . "%'";
+        if (!empty($GET['product'])) $where[] = "product_type='" . e($db,$GET['product']) . "'";
+        if (!empty($GET['region']))  $where[] = "region='"        . e($db,$GET['region'])  . "'";
+        if (!empty($GET['state']))   $where[] = "state='"         . e($db,$GET['state'])   . "'";
+        if (!empty($GET['level']))   $where[] = "escalation_level=" . (int)$GET['level'];
+        if (!empty($GET['search'])) {
+            $s = e($db, $GET['search']);
+            $where[] = "(vendor_name LIKE '%$s%' OR contact_name LIKE '%$s%' OR contact_email LIKE '%$s%' OR region LIKE '%$s%' OR state LIKE '%$s%')";
+        }
+        $w = implode(' AND ', $where);
+        $r = rows($db, "SELECT * FROM vmmdb.vmm_vendor_contacts WHERE $w ORDER BY vendor_name, product_type, escalation_level, region, state");
+        ok(['rows' => $r, 'total' => count($r)]);
+
+    case 'vmm-vc-save':
+        if ($METHOD !== 'POST') fail('POST required');
+        if (!tableExistsIn($db, 'vmmdb', 'vmm_vendor_contacts')) fail('vmm_vendor_contacts not found', 503);
+        $id          = (int)($body['id'] ?? 0);
+        $vendor_name = trim($body['vendor_name'] ?? '');
+        $product_type= trim($body['product_type'] ?? '');
+        if (!$vendor_name || !$product_type) fail('vendor_name and product_type are required');
+        $fields = ['vendor_name','product_type','region','state','city','escalation_level',
+                   'contact_name','contact_role','contact_email','contact_mobile','contact_phone','notes'];
+        if ($id) {
+            $sets = [];
+            foreach ($fields as $f) {
+                $v = $body[$f] ?? null;
+                $sets[] = "`$f`=" . ($v === null || $v === '' ? 'NULL' : "'" . e($db,$v) . "'");
+            }
+            $sets[] = "updated_at=NOW()";
+            q($db, "UPDATE vmmdb.vmm_vendor_contacts SET " . implode(',', $sets) . " WHERE id=$id");
+            ok(['id' => $id]);
+        } else {
+            $data = ['is_active' => 1];
+            foreach ($fields as $f) $data[$f] = $body[$f] ?? null;
+            $id = insertAvailable($db, 'vmm_vendor_contacts', $data);
+            ok(['id' => $id]);
+        }
+
+    case 'vmm-vc-delete':
+        if ($METHOD !== 'POST') fail('POST required');
+        if (!tableExistsIn($db, 'vmmdb', 'vmm_vendor_contacts')) fail('vmm_vendor_contacts not found', 503);
+        $id = (int)($body['id'] ?? 0);
+        if (!$id) fail('id required');
+        q($db, "UPDATE vmmdb.vmm_vendor_contacts SET is_active=0 WHERE id=$id");
+        ok(['deleted' => $id]);
+
+    case 'vmm-vc-import':
+        if ($METHOD !== 'POST') fail('POST required');
+        if (!tableExistsIn($db, 'vmmdb', 'vmm_vendor_contacts')) fail('vmm_vendor_contacts not found', 503);
+        $rows_in  = $body['rows'] ?? [];
+        if (!is_array($rows_in) || !count($rows_in)) fail('rows array required');
+        $inserted = 0; $updated = 0; $skipped = 0;
+        $fields   = ['vendor_name','product_type','region','state','city','escalation_level',
+                     'contact_name','contact_role','contact_email','contact_mobile','contact_phone','notes'];
+        foreach ($rows_in as $row_in) {
+            $vn = trim($row_in['vendor_name'] ?? '');
+            $pt = trim($row_in['product_type'] ?? '');
+            if (!$vn || !$pt) { $skipped++; continue; }
+            $lvl = (int)($row_in['escalation_level'] ?? 1);
+            $rgn = trim($row_in['region'] ?? '');
+            $st  = trim($row_in['state']  ?? '');
+            $cn  = trim($row_in['contact_name'] ?? '');
+            $existing = row($db, "SELECT id FROM vmmdb.vmm_vendor_contacts
+                WHERE vendor_name='" . e($db,$vn) . "' AND product_type='" . e($db,$pt) . "'
+                  AND escalation_level=$lvl AND region='" . e($db,$rgn) . "' AND state='" . e($db,$st) . "'
+                  AND contact_name='" . e($db,$cn) . "' LIMIT 1");
+            if ($existing) {
+                $sets = [];
+                foreach ($fields as $f) {
+                    $v = $row_in[$f] ?? null;
+                    $sets[] = "`$f`=" . ($v === null || $v === '' ? 'NULL' : "'" . e($db,$v) . "'");
+                }
+                $sets[] = "is_active=1"; $sets[] = "updated_at=NOW()";
+                q($db, "UPDATE vmmdb.vmm_vendor_contacts SET " . implode(',', $sets) . " WHERE id={$existing['id']}");
+                $updated++;
+            } else {
+                $data = ['is_active' => 1];
+                foreach ($fields as $f) $data[$f] = $row_in[$f] ?? null;
+                insertAvailable($db, 'vmm_vendor_contacts', $data);
+                $inserted++;
+            }
+        }
+        ok(['inserted' => $inserted, 'updated' => $updated, 'skipped' => $skipped]);
+
+    // ── Missed Calls — call event capture (from DialerPanel show_dialer / hide_dialer) ──
+    // Mirrors how PSRI's n8n call_log_upsert webhook works, but in PHP.
+    // 'started' writes a pending row; 'ended' enriches via SparkTG agent-recent-calls
+    // then marks status='enriched'. vmm-missed-calls reads only enriched rows.
+    case 'vmm-call-event':
+        if ($METHOD !== 'POST') fail('POST required');
+
+        $evType    = (string)($body['event']      ?? '');
+        $callId    = e($db, $body['callId']        ?? '');
+        $agentEmail = e($db, $body['agentEmail']   ?? '');
+
+        if (!$callId) fail('callId required');
+
+        if ($evType === 'started') {
+            $evPhone = e($db, $body['phone']       ?? '');
+            $evDir   = e($db, $body['direction']   ?? '');
+            $evAt    = e($db, $body['startedAt']   ?? date('Y-m-d H:i:s'));
+            // Upsert — a duplicate show_dialer for the same callId is harmless
+            $existing = row($db, "SELECT id FROM vmmdb.vmm_call_logs WHERE call_txn_id='$callId' LIMIT 1");
+            if (!$existing) {
+                q($db, "INSERT INTO vmmdb.vmm_call_logs (call_txn_id, direction, phone, agent_email, status, started_at)
+                        VALUES ('$callId','$evDir','$evPhone','$agentEmail','pending','$evAt')");
+            }
+            ok(['written' => 'started']);
+        }
+
+        if ($evType === 'ended') {
+            $evEndAt = e($db, $body['endedAt'] ?? date('Y-m-d H:i:s'));
+
+            // ── SparkTG enrichment ───────────────────────────────────────────────
+            // Query SparkTG's agent-recent-calls to get real disposition + duration.
+            // Credentials are defined in dbconfig.php as constants — never hardcoded here.
+            // Endpoint format confirmed from PSRI/sparktg.php (live-tested 2026-10-16):
+            //   GET https://telephonycloud.co.in/api/v1/agent-recent-calls
+            //       ?recent_txn_id={callId}&svc-id={serviceId}
+            //   Authorization: Basic base64(account_id:api_key)
+            $stgUser = defined('SPARKTG_ACCOUNT_ID') ? constant('SPARKTG_ACCOUNT_ID') : '';
+            $stgPass = defined('SPARKTG_API_KEY')    ? constant('SPARKTG_API_KEY')    : '';
+            $stgSvc  = defined('SPARKTG_SVC_ID')     ? constant('SPARKTG_SVC_ID')     : '';
+
+            $disp    = '';
+            $durSec  = 0;
+
+            if ($stgUser && $stgPass) {
+                $stgUrl = 'https://telephonycloud.co.in/api/v1/agent-recent-calls'
+                        . '?recent_txn_id=' . rawurlencode($callId)
+                        . '&svc-id='        . rawurlencode($stgSvc);
+                $authHeader = 'Authorization: Basic ' . base64_encode($stgUser . ':' . $stgPass);
+                $stgCtx = stream_context_create(['http' => [
+                    'method'          => 'GET',
+                    'header'          => $authHeader . "\r\n",
+                    'timeout'         => 10,
+                    'ignore_errors'   => true,
+                ]]);
+                $stgRaw = @file_get_contents($stgUrl, false, $stgCtx);
+                if ($stgRaw) {
+                    $stgData = json_decode($stgRaw, true);
+                    $records = [];
+                    if (is_array($stgData)) {
+                        if (isset($stgData['data'])    && is_array($stgData['data']))    $records = $stgData['data'];
+                        elseif (isset($stgData['records']) && is_array($stgData['records'])) $records = $stgData['records'];
+                        elseif (isset($stgData[0]))                                           $records = $stgData;
+                    }
+                    foreach ($records as $r) {
+                        if (!is_array($r)) continue;
+                        $xnid = (string)($r['xnid'] ?? $r['id'] ?? $r['callTxnId'] ?? '');
+                        if ($xnid !== $callId) continue;
+                        $disp   = (string)($r['disposition'] ?? $r['call_status'] ?? $r['status'] ?? '');
+                        $durSec = (int)($r['duration_seconds'] ?? $r['duration'] ?? $r['talk_time'] ?? $r['call_duration'] ?? 0);
+                        break;
+                    }
+                }
+            }
+
+            $dispE   = e($db, $disp);
+            $durSecI = (int)$durSec;
+            q($db, "UPDATE vmmdb.vmm_call_logs SET
+                        status='enriched', disposition='$dispE',
+                        duration_seconds=$durSecI, ended_at='$evEndAt'
+                    WHERE call_txn_id='$callId'");
+            ok(['written' => 'ended', 'enriched' => ($stgUser && $stgPass)]);
+        }
+
+        fail('event must be started or ended');
+
+    // ── Missed Calls — Recent Missed / 2nd Round ───────────────────────────────
+    // Reads from vmm_call_logs (enriched rows only), runs the same state machine
+    // as PSRI's missed_calls_compute() (missed_calls.php). Two outbound callback
+    // attempts cap: after 2 failed callbacks the number drops off the list.
+    case 'vmm-missed-calls':
+        // Ensure call_logs table exists before querying
+        if (!tableExistsIn($db, 'vmmdb', 'vmm_call_logs')) {
+            ok(['calls' => [], 'total' => 0]);
+        }
+
+        // 15-day lookback — same as PSRI (no row-cap issue since we query our own DB)
+        $mcRows = rows($db, "SELECT cl.phone, cl.direction, cl.disposition,
+                                     cl.duration_seconds, cl.started_at,
+                                     e.name AS contact_name
+                              FROM vmmdb.vmm_call_logs cl
+                              LEFT JOIN vmmdb.vmm_employees e ON e.mobileno = cl.phone AND e.is_deleted = 'No'
+                              WHERE cl.phone != '' AND cl.status = 'enriched'
+                                AND cl.started_at >= DATE_SUB(NOW(), INTERVAL 15 DAY)
+                              ORDER BY cl.started_at ASC");
+
+        // ── State machine — exact mirror of PSRI missed_calls_compute() ────────
+        // Phone normalisation: handles country-code-dropped short numbers
+        // (same fix as PSRI 2026-11-18 — zero-pad to 10 for grouping key).
+        $mcByPhone = [];
+        foreach ($mcRows as $r) {
+            $key = (string)$r['phone'];
+            if (strlen($key) < 10) $key = str_pad($key, 10, '0', STR_PAD_LEFT);
+            $mcByPhone[$key][] = $r;
+        }
+
+        $mcResults = [];
+        $MC_MAX_ATTEMPTS = 2;
+
+        foreach ($mcByPhone as $mcPhone => $mcCalls) {
+            $streakStart = null;
+            $attempts    = 0;
+            foreach ($mcCalls as $c) {
+                $explicitlyMissed = (bool) preg_match('/missed|no.?answer/i', (string)$c['disposition']);
+                $answered = !$explicitlyMissed && (int)$c['duration_seconds'] > 0;
+
+                if ($answered) {
+                    $streakStart = null;
+                    $attempts    = 0;
+                    continue;
+                }
+                if ($c['direction'] === 'inbound') {
+                    $streakStart = $c;
+                    $attempts    = 0;
+                } elseif ($c['direction'] === 'outbound' && $streakStart !== null) {
+                    $attempts++;
+                    if ($attempts >= $MC_MAX_ATTEMPTS) {
+                        $streakStart = null;
+                        $attempts    = 0;
+                    }
+                }
+            }
+
+            if ($streakStart === null) continue;
+
+            $rawPhone = (string)$streakStart['phone'];
+            $outPhone = strlen($rawPhone) < 10 ? ('+91' . $rawPhone) : $rawPhone;
+
+            $mcResults[] = [
+                'phone'       => $outPhone,
+                'stage'       => $attempts >= 1 ? 2 : 1,
+                'missedSince' => $streakStart['started_at'],
+                'contactName' => $streakStart['contact_name'] ?? '',
+            ];
+        }
+        ok(['calls' => $mcResults, 'total' => count($mcResults)]);
+
+    // ── Cross-agent claim coordination (3-min TTL, same as PSRI MISSED_CALL_CLAIM_TTL_SECONDS=180) ──
+    case 'vmm-missed-call-claims':
+        $claims = rows($db, "SELECT phone, agent_id, agent_name, claimed_at
+                             FROM vmmdb.vmm_missed_call_claims
+                             WHERE claimed_at >= DATE_SUB(NOW(), INTERVAL 180 SECOND)");
+        ok(['claims' => $claims]);
+
+    case 'vmm-claim-missed-call':
+        if ($METHOD !== 'POST') fail('POST required');
+        $clPhone     = e($db, $body['phone']     ?? '');
+        $clAgentId   = e($db, $body['agentId']   ?? '');
+        $clAgentName = e($db, $body['agentName'] ?? '');
+        if (!$clPhone) fail('phone required');
+        q($db, "INSERT INTO vmmdb.vmm_missed_call_claims (phone, agent_id, agent_name, claimed_at)
+                VALUES ('$clPhone','$clAgentId','$clAgentName',NOW())
+                ON DUPLICATE KEY UPDATE agent_id='$clAgentId', agent_name='$clAgentName', claimed_at=NOW()");
+        ok(['claimed' => true]);
 
     case 'vmm-sp-vendors':
         $r = rows($db, "SELECT id, name FROM {$px}vendors WHERE is_deleted='No' AND status='1' ORDER BY name");
@@ -470,7 +1027,8 @@ try {
             $delayMain = $formDelayMain;
             $delaySub  = $formDelaySub;
         } else {
-            $prevLog   = row($db, "SELECT reasonfordelay, subreasonfordelay FROM {$px}complaintlogs WHERE complaintid=$complaintId AND is_deleted='No' ORDER BY id DESC LIMIT 1");
+            // Skip logs with no delay reason (e.g. Reopened by CRM bot) to carry forward the last real delay reason
+            $prevLog   = row($db, "SELECT reasonfordelay, subreasonfordelay FROM {$px}complaintlogs WHERE complaintid=$complaintId AND is_deleted='No' AND reasonfordelay != '' ORDER BY id DESC LIMIT 1");
             $delayMain = e($db, $prevLog['reasonfordelay']    ?? '');
             $delaySub  = e($db, $prevLog['subreasonfordelay'] ?? '');
         }
@@ -544,6 +1102,9 @@ try {
                 $sendCode = curl_getinfo($ch2, CURLINFO_HTTP_CODE);
                 curl_close($ch2);
                 $emailSent = ($sendCode < 300);
+                if ($emailSent) {
+                    q($db, "UPDATE {$px}complaintlogs SET remarks=CONCAT(remarks, ' · Mail sent to store for complaint status update') WHERE id=$logid");
+                }
 
                 // Log email event to case history
                 $allCcAddrs = array_filter(array_merge([$fmAddr, $hoEmail], $ccEmails));
@@ -645,14 +1206,6 @@ try {
 
     // ── Follow-up complaints list ──────────────────────────────────────────────
     case 'vmm-followup-complaints':
-        $db->query("CREATE TABLE IF NOT EXISTS {$px}followup_assignments (
-            id INT AUTO_INCREMENT PRIMARY KEY,
-            complaint_id INT NOT NULL,
-            assigned_to  INT NOT NULL,
-            assigned_by  INT NOT NULL,
-            assigned_at  DATETIME DEFAULT NOW(),
-            UNIQUE KEY uq_cmp (complaint_id)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
         $r = rows($db, "SELECT c.id, c.complaintno, c.productname, c.vendorname, c.created,
             COALESCE(esc.closuredate, c.closuredate) as edc,
             s.storecode, s.storename, s.storeemail, s.storeaddress, s.storecity, s.fmname, s.fmemail, s.empname, s.empmobileno, s.emptalternativeno,
@@ -665,8 +1218,10 @@ try {
             fa.assigned_to as assigned_uid
             FROM {$px}complaints c
             JOIN {$px}complaintstores s ON s.id=c.storerefid AND s.is_deleted='No'
-            JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}complaintlogs WHERE is_deleted='No') _l WHERE _l.rn=1) l ON l.complaintid=c.id
-            LEFT JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}vendorescalations WHERE is_deleted='No') _e WHERE _e.rn=1) esc ON esc.complaintid=c.id
+            JOIN (SELECT complaintid, MAX(id) AS max_id FROM {$px}complaintlogs WHERE is_deleted='No' GROUP BY complaintid) _lmax ON _lmax.complaintid=c.id
+            JOIN {$px}complaintlogs l ON l.id=_lmax.max_id
+            LEFT JOIN (SELECT complaintid, MAX(id) AS max_id FROM {$px}vendorescalations WHERE is_deleted='No' GROUP BY complaintid) _emax ON _emax.complaintid=c.id
+            LEFT JOIN {$px}vendorescalations esc ON esc.id=_emax.max_id
             LEFT JOIN {$px}followup_assignments fa ON fa.complaint_id=c.id
             LEFT JOIN (SELECT complaintid, COUNT(*) as nc_count FROM {$px}complaintlogs WHERE fupdonevia='Not Connected' AND is_deleted='No' GROUP BY complaintid) nc_agg ON nc_agg.complaintid=c.id
             WHERE c.is_deleted='No' AND l.status NOT IN ('Closed','Resolved') AND c.productname != 'Pest Control'
@@ -688,8 +1243,10 @@ try {
             COALESCE(nc_agg.nc_count, 0) as nc_count
             FROM {$px}complaints c
             JOIN {$px}complaintstores s ON s.id=c.storerefid AND s.is_deleted='No'
-            JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}complaintlogs WHERE is_deleted='No') _l WHERE _l.rn=1) l ON l.complaintid=c.id
-            LEFT JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}vendorescalations WHERE is_deleted='No') _e WHERE _e.rn=1) esc ON esc.complaintid=c.id
+            JOIN (SELECT complaintid, MAX(id) AS max_id FROM {$px}complaintlogs WHERE is_deleted='No' GROUP BY complaintid) _lmax ON _lmax.complaintid=c.id
+            JOIN {$px}complaintlogs l ON l.id=_lmax.max_id
+            LEFT JOIN (SELECT complaintid, MAX(id) AS max_id FROM {$px}vendorescalations WHERE is_deleted='No' GROUP BY complaintid) _emax ON _emax.complaintid=c.id
+            LEFT JOIN {$px}vendorescalations esc ON esc.id=_emax.max_id
             LEFT JOIN (SELECT complaintid, COUNT(*) as nc_count FROM {$px}complaintlogs WHERE fupdonevia='Not Connected' AND is_deleted='No' GROUP BY complaintid) nc_agg ON nc_agg.complaintid=c.id
             WHERE s.storecode='$sfCode' AND c.is_deleted='No' AND l.status NOT IN ('Closed','Resolved') AND c.productname != 'Pest Control'
             AND COALESCE(esc.closuredate, c.closuredate) <= CURDATE()
@@ -730,14 +1287,6 @@ try {
         if ($METHOD !== 'POST') fail('POST required');
         $asgns = $body['assignments'] ?? [];
         $asgBy = (int)($body['assigned_by'] ?? 0);
-        $db->query("CREATE TABLE IF NOT EXISTS {$px}followup_assignments (
-            id INT AUTO_INCREMENT PRIMARY KEY,
-            complaint_id INT NOT NULL,
-            assigned_to  INT NOT NULL,
-            assigned_by  INT NOT NULL,
-            assigned_at  DATETIME DEFAULT NOW(),
-            UNIQUE KEY uq_cmp (complaint_id)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
         // Store-level conflict check: prevent assigning a store already owned by a different agent
         $cmpToUid = [];
         foreach ($asgns as $a) {
@@ -939,7 +1488,7 @@ try {
         $bnc    = $body;
         $bncIds = array_values(array_filter(array_map('intval', (array)($bnc['complaintIds'] ?? []))));
         if (!$bncIds) fail('complaintIds required');
-        $bncRem    = e($db, $bnc['remarks']        ?? 'Called - Not Connected');
+        $bncRem    = e($db, $bnc['remarks']        ?? 'Call initiated however could not be connected. Hence, we have sent a followup email for status update');
         $bncUid    = (int)($bnc['uid']             ?? 1);
         $bncEdc    = e($db, $bnc['newClosureDate']  ?? date('Y-m-d', strtotime('+1 day')));
         $bncMobile = e($db, $bnc['mobileCalled']    ?? '');
@@ -1113,15 +1662,38 @@ try {
     case 'vmm-dashboard-stats':
         $from = e($db, $GET['from'] ?? date('Y-m-01'));
         $to   = e($db, $GET['to']   ?? date('Y-m-d'));
-        $logged   = row($db, "SELECT COUNT(*) as cnt FROM {$px}complaints c WHERE c.is_deleted='No' AND DATE(c.created) BETWEEN '$from' AND '$to'");
-        $open     = row($db, "SELECT COUNT(*) as cnt FROM {$px}complaints c JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}complaintlogs WHERE is_deleted='No') _l WHERE _l.rn=1) l ON l.complaintid=c.id WHERE c.is_deleted='No' AND l.status NOT IN ('Closed')");
-        $closed   = row($db, "SELECT COUNT(*) as cnt FROM {$px}complaints c JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}complaintlogs WHERE is_deleted='No') _l WHERE _l.rn=1) l ON l.complaintid=c.id WHERE c.is_deleted='No' AND l.status='Closed' AND DATE(l.created) BETWEEN '$from' AND '$to'");
-        $escalated = row($db, "SELECT COUNT(*) as cnt FROM {$px}complaints c JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}complaintlogs WHERE is_deleted='No') _l WHERE _l.rn=1) l ON l.complaintid=c.id WHERE c.is_deleted='No' AND l.status='Escalated'");
+
+        // ── Summary stats ──
+        $dsLogged    = row($db, "SELECT COUNT(*) as cnt FROM {$px}complaints c WHERE c.is_deleted='No' AND DATE(c.created) BETWEEN '$from' AND '$to'");
+        $dsClosed    = row($db, "SELECT COUNT(*) as cnt FROM {$px}complaintlogs l WHERE l.is_deleted='No' AND l.status IN ('Closed','Resolved','Partially Closed') AND DATE(l.created) BETWEEN '$from' AND '$to' AND l.id = (SELECT MAX(id) FROM {$px}complaintlogs WHERE complaintid=l.complaintid AND is_deleted='No')");
+        $dsEscalated = row($db, "SELECT COUNT(*) as cnt FROM {$px}complaintlogs l WHERE l.is_deleted='No' AND l.status='Escalated' AND DATE(l.created) BETWEEN '$from' AND '$to'");
+        $dsEdcs      = row($db, "SELECT COUNT(*) as cnt FROM {$px}complaints c JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}complaintlogs WHERE is_deleted='No') _l WHERE _l.rn=1) l ON l.complaintid=c.id WHERE c.is_deleted='No' AND l.status NOT IN ('Closed','Resolved','Partially Closed') AND c.closuredate IS NOT NULL AND c.closuredate < CURDATE()");
+
+        // ── Agent productivity ──
+        $pLogged    = rows($db, "SELECT u.name as agent_name, u.id as uid, COUNT(*) as cnt FROM {$px}complaints c JOIN {$px}users u ON u.id=c.uid WHERE c.is_deleted='No' AND u.is_deleted='No' GROUP BY u.id,u.name");
+        $pOpen      = rows($db, "SELECT u.name as agent_name, u.id as uid, COUNT(*) as cnt FROM {$px}complaints c JOIN {$px}users u ON u.id=c.uid JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}complaintlogs WHERE is_deleted='No') _l WHERE _l.rn=1) l ON l.complaintid=c.id WHERE c.is_deleted='No' AND u.is_deleted='No' AND l.status NOT IN ('Closed','Resolved','Partially Closed') GROUP BY u.id,u.name");
+        $pEscalated = rows($db, "SELECT u.name as agent_name, u.id as uid, COUNT(*) as cnt FROM {$px}complaintlogs l JOIN {$px}users u ON u.id=l.uid WHERE l.is_deleted='No' AND l.status='Escalated' AND DATE(l.created) BETWEEN '$from' AND '$to' GROUP BY u.id,u.name");
+        $pClosed    = rows($db, "SELECT u.name as agent_name, u.id as uid, COUNT(*) as cnt FROM {$px}complaintlogs l JOIN {$px}users u ON u.id=l.uid WHERE l.is_deleted='No' AND l.status IN ('Closed','Resolved','Partially Closed') AND DATE(l.created) BETWEEN '$from' AND '$to' GROUP BY u.id,u.name");
+        $pEdc       = rows($db, "SELECT u.name as agent_name, u.id as uid, COUNT(*) as cnt FROM {$px}complaintlogs l JOIN {$px}users u ON u.id=l.uid WHERE l.is_deleted='No' AND l.fupdonevia='EDC Followup' AND DATE(l.created) BETWEEN '$from' AND '$to' GROUP BY u.id,u.name");
+
+        $mL=[]; foreach($pLogged    as $r) $mL[$r['uid']]=['n'=>$r['agent_name'],'v'=>(int)$r['cnt']];
+        $mO=[]; foreach($pOpen      as $r) $mO[$r['uid']]=(int)$r['cnt'];
+        $mE=[]; foreach($pEscalated as $r) $mE[$r['uid']]=(int)$r['cnt'];
+        $mC=[]; foreach($pClosed    as $r) $mC[$r['uid']]=(int)$r['cnt'];
+        $mD=[]; foreach($pEdc       as $r) $mD[$r['uid']]=(int)$r['cnt'];
+
+        $uids=array_unique(array_merge(array_keys($mL),array_keys($mE),array_keys($mC),array_keys($mD)));
+        $names=[]; foreach($pLogged as $r) $names[$r['uid']]=$r['agent_name']; foreach($pEscalated as $r) $names[$r['uid']]=$r['agent_name']; foreach($pClosed as $r) $names[$r['uid']]=$r['agent_name']; foreach($pEdc as $r) $names[$r['uid']]=$r['agent_name'];
+
+        $prod=[];
+        foreach($uids as $uid){
+            $prod[]=['agent_name'=>$names[$uid]??('Agent #'.$uid),'logged'=>$mL[$uid]['v']??0,'escalated'=>$mE[$uid]??0,'closed'=>$mC[$uid]??0,'update_edc'=>$mD[$uid]??0,'open'=>$mO[$uid]??0];
+        }
+        usort($prod,function($a,$b){ return ($b['escalated']+$b['closed']+$b['update_edc'])-($a['escalated']+$a['closed']+$a['update_edc']); });
+
         ok([
-            'logged'    => (int)$logged['cnt'],
-            'open'      => (int)$open['cnt'],
-            'closed'    => (int)$closed['cnt'],
-            'escalated' => (int)$escalated['cnt'],
+            'stats'       => ['totalLogged'=>(int)$dsLogged['cnt'],'escalated'=>(int)$dsEscalated['cnt'],'closed'=>(int)$dsClosed['cnt'],'edcsPending'=>(int)$dsEdcs['cnt']],
+            'productivity'=> $prod,
         ]);
 
     // ── User role ─────────────────────────────────────────────────────────────
@@ -1166,6 +1738,54 @@ try {
         }
         ok(['found' => !!$emp, 'employee' => $emp, 'store' => $ibStore,
             'openCount' => count($ibOpen), 'complaints' => $ibOpen, 'historical' => $ibHist]);
+
+    // ── List all employees ────────────────────────────────────────────────────
+    case 'vmm-employees-list':
+        $elRows = rows($db, "SELECT id, code, name, mobileno, email, designation, status
+            FROM {$px}employees WHERE is_deleted='No' ORDER BY name");
+        ok(['employees' => $elRows]);
+
+    // ── Update employee ────────────────────────────────────────────────────────
+    case 'vmm-update-employee':
+        if ($METHOD !== 'POST') fail('POST required');
+        $ub   = json_decode(file_get_contents('php://input'), true) ?? [];
+        $uId  = (int)($ub['id'] ?? 0);
+        if (!$uId) fail('id required');
+        $uName  = e($db, trim($ub['name']        ?? ''));
+        $uMob   = e($db, trim($ub['mobile']       ?? ''));
+        $uDesig = e($db, trim($ub['designation']  ?? ''));
+        $uStat  = in_array($ub['status'] ?? '', ['1','0']) ? (int)$ub['status'] : 1;
+        if (!$uName) fail('name required');
+        q($db, "UPDATE {$px}employees SET name='$uName', mobileno='$uMob', designation='$uDesig', status=$uStat WHERE id=$uId AND is_deleted='No'");
+        ok(['updated' => true]);
+
+    // ── Add new employee (from inbound call registration) ─────────────────────
+    case 'vmm-add-employee':
+        $b        = json_decode(file_get_contents('php://input'), true) ?? [];
+        $aeName   = e($db, trim($b['name']        ?? ''));
+        $aeCode   = e($db, strtoupper(trim($b['code']      ?? '')));
+        $aeMobile = e($db, trim($b['mobile']      ?? ''));
+        $aeSCode  = e($db, strtoupper(trim($b['storeCode'] ?? '')));
+        $aeDesig  = e($db, trim($b['designation'] ?? ''));
+        if (!$aeName || !$aeCode || !$aeMobile || !$aeSCode) fail('name, code, mobile and storeCode required');
+        // Reject if mobile already registered
+        $aeMobChk = row($db, "SELECT id, name, code FROM {$px}employees WHERE mobileno='$aeMobile' AND is_deleted='No' LIMIT 1");
+        if ($aeMobChk) fail("Mobile already registered to {$aeMobChk['name']} ({$aeMobChk['code']})");
+        // Reject if employee code already in use
+        $aeCodeChk = row($db, "SELECT id FROM {$px}employees WHERE code='$aeCode' AND is_deleted='No' LIMIT 1");
+        if ($aeCodeChk) fail('Employee code already in use');
+        // Verify store exists
+        $aeStore = row($db, "SELECT id, name FROM {$px}stores WHERE code='$aeSCode' AND is_deleted='No' AND status='1' LIMIT 1");
+        if (!$aeStore) fail('Store not found');
+        $aeEmail = strtolower("$aeSCode.$aeCode@openmind.in");
+        q($db, "INSERT INTO {$px}employees (code, name, mobileno, email, designation, status, is_deleted)
+            VALUES ('$aeCode', '$aeName', '$aeMobile', '$aeEmail', '$aeDesig', '1', 'No')");
+        $aeId = mysqli_insert_id($db);
+        if (!$aeId) fail('Could not register employee');
+        ok([
+            'employee' => ['id' => $aeId, 'code' => $aeCode, 'name' => $aeName, 'mobileno' => $aeMobile, 'designation' => $aeDesig],
+            'store'    => ['storeCode' => $aeSCode, 'storeName' => $aeStore['name']],
+        ]);
 
     // ── Client data feed (Vishal Wholesale) ──────────────────────────────────
     case 'vmm-complaints-feed':

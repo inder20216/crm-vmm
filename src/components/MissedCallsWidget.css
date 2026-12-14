@@ -1,0 +1,122 @@
+.mc-bar {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.mc-bar-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 7px;
+  border: none;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background .15s;
+  line-height: 1;
+}
+.mc-bar-btn:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+}
+.mc-bar-btn--1 {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1.5px solid #fcd34d;
+}
+.mc-bar-btn--1:not(:disabled):hover { background: #fde68a; }
+
+.mc-bar-btn--2 {
+  background: #fee2e2;
+  color: #7f1d1d;
+  border: 1.5px solid #fca5a5;
+}
+.mc-bar-btn--2:not(:disabled):hover { background: #fecaca; }
+
+.mc-bar-label { white-space: nowrap; }
+.mc-bar-count {
+  background: rgba(0,0,0,.13);
+  border-radius: 10px;
+  padding: 1px 7px;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+/* Dropdown list */
+.mc-list {
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.12);
+  width: 320px;
+  max-height: 400px;
+  overflow-y: auto;
+  margin-top: 6px;
+  z-index: 200;
+}
+.mc-list-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 14px;
+  border-bottom: 1px solid #f1f5f9;
+  font-weight: 700;
+  font-size: 13px;
+  color: #1e293b;
+  position: sticky;
+  top: 0;
+  background: #fff;
+}
+.mc-list-close {
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: #94a3b8;
+  font-size: 14px;
+  padding: 2px 4px;
+}
+.mc-list-close:hover { color: #374151; }
+.mc-list-empty {
+  padding: 16px;
+  text-align: center;
+  color: #94a3b8;
+  font-size: 13px;
+}
+.mc-list-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid #f8fafc;
+}
+.mc-list-row:last-child { border-bottom: none; }
+.mc-list-phone {
+  font-weight: 700;
+  font-size: 13px;
+  color: #1e293b;
+}
+.mc-list-since {
+  font-size: 11px;
+  color: #94a3b8;
+  margin-top: 2px;
+}
+.mc-call-btn {
+  flex-shrink: 0;
+  background: #7c3aed;
+  color: #fff;
+  border: none;
+  border-radius: 6px;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background .15s;
+}
+.mc-call-btn:hover { background: #6d28d9; }
+
+@keyframes mc-spin {
+  to { transform: rotate(360deg); }
+}

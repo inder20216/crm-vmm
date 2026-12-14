@@ -8,8 +8,8 @@ const ATTACHMENT_MANDATORY = ['Breakdown', 'Repair'];
 // Verify + Employee are combined into one step because they use the same search.
 const COMPLAINT_STEPS = [
   { name: 'Verify & Employee', sub: 'Employee code, store code or mobile' },
-  { name: 'Category',       sub: 'Select the category' },
   { name: 'Product',        sub: 'Select specific item' },
+  { name: 'Category',       sub: 'Auto-filled from product' },
   { name: 'Complaint',      sub: 'Nature of issue' },
   { name: 'Warranty',       sub: 'AMC/Warranty status' },
   { name: 'Vendor',         sub: 'Brand or vendor name' },
@@ -268,6 +268,10 @@ export default function CaseLoggingForm() {
   const [lookupQuery, setLookupQuery]     = useState('');
   const [lookupMsg, setLookupMsg]         = useState('');
   const [lookupLoading, setLookupLoading] = useState(false);
+  const [showEmpReg,   setShowEmpReg]     = useState(false);
+  const [empRegForm,   setEmpRegForm]     = useState({ name: '', code: '', storeCode: '', designation: '' });
+  const [empRegLoading,setEmpRegLoading]  = useState(false);
+  const [empRegError,  setEmpRegError]    = useState('');
   const [wf, setWf] = useState(emptyWf);
 
   // Mirrors used by async lookups so they can see the latest warranty/product
@@ -434,6 +438,25 @@ export default function CaseLoggingForm() {
     }
     if (!matched) setLookupMsg('No matching employee, store or mobile found. Please check the value.');
     setLookupLoading(false);
+  };
+
+  const handleEmpRegister = async () => {
+    setEmpRegError('');
+    if (!empRegForm.name.trim() || !empRegForm.code.trim() || !empRegForm.storeCode.trim() || !lookupQuery.trim()) {
+      setEmpRegError('Name, Employee Code, Store Code and mobile/code are required'); return;
+    }
+    setEmpRegLoading(true);
+    try {
+      const mobile = /^\d{10}$/.test(lookupQuery.replace(/\D/g,'')) ? lookupQuery.replace(/\D/g,'') : '';
+      await vmm.addEmployee({ name: empRegForm.name.trim(), code: empRegForm.code.trim().toUpperCase(), mobile, storeCode: empRegForm.storeCode.trim().toUpperCase(), designation: empRegForm.designation });
+      setShowEmpReg(false);
+      setEmpRegForm({ name: '', code: '', storeCode: '', designation: '' });
+      await runSmartLookup(mobile || empRegForm.code.trim().toUpperCase());
+    } catch (err) {
+      setEmpRegError(err.message || 'Could not register employee');
+    } finally {
+      setEmpRegLoading(false);
+    }
   };
 
   // Auto-fetch the store's AMC vendor only when the warranty is "Under AMC"
@@ -635,66 +658,66 @@ export default function CaseLoggingForm() {
       agentName: currentUser?.name || '',
     };
     try {
-      const qty         = Math.max(1, Math.min(quantity, 20));
-      const wQty        = Math.max(0, Math.min(warrantyQty, qty - 1));
-      const regularQty  = qty - wQty;
-      const allResults  = [];
+      const qty  = Math.max(1, Math.min(quantity, 20));
+      const wQty = Math.max(0, Math.min(warrantyQty, qty - 1));
 
-      const getUnitLoc = (i) => (unitLocations[i] && unitLocations[i].trim()) || form.productLocation;
-      const fallbackWarrantyNature = () =>
-        natures.find(n => /warranty/i.test(n.nature) && /hvac|ac/i.test(n.nature)) || { nature: 'AC - Warranty', type: 'Warranty', tatDays: 30 };
-
-      // Log one complaint per unit — nature can be overridden per unit, vendor follows the warranty/regular split
-      for (let i = 0; i < qty; i++) {
-        const isWarrantyUnit = i >= regularQty;
-        const loc            = getUnitLoc(i);
-        const overrideName   = (unitNatures[i] || '').trim();
-        const natureObj       = overrideName
-          ? (natures.find(n => n.nature === overrideName) || { nature: overrideName, type: 'Repair', tatDays: 7 })
-          : isWarrantyUnit
-            ? fallbackWarrantyNature()
-            : { nature: form.natureOfComplaint, type: form.complaintType, tatDays: form.tatDays };
-
-        const unitPayload = {
-          ...payload,
-          vendorName:        isWarrantyUnit ? (warrantyVendor.trim() || payload.vendorName) : payload.vendorName,
-          natureOfComplaint: natureObj.nature,
-          complaintType:     natureObj.type,
-          tatDays:           natureObj.tatDays,
-          productLocation:   loc,
-        };
-        const res = await vmm.logComplaint(unitPayload);
-        if (res.success) allResults.push({ ...res, _type: isWarrantyUnit ? 'warranty' : 'regular', productLocation: loc, _vendorName: unitPayload.vendorName, _nature: natureObj.nature });
-        else { setSubmitErr(`Failed on complaint ${i + 1}: ${res.message || 'Unknown error'}`); break; }
+      // Build unit-level details string to append to remarks
+      let unitDetails = '';
+      if (qty > 1 || unitLocations.some(l => l?.trim()) || unitNatures.some(n => n?.trim())) {
+        const lines = Array.from({ length: qty }, (_, i) => {
+          const loc    = (unitLocations[i] || '').trim() || form.productLocation || '';
+          const nat    = (unitNatures[i]   || '').trim();
+          const isW    = wQty > 0 && i >= (qty - wQty);
+          let line = `Unit ${i + 1}`;
+          if (loc) line += ` (${loc})`;
+          if (nat) line += `: ${nat}`;
+          if (isW) line += ' [Warranty]';
+          return line;
+        });
+        unitDetails = `${qty} AC unit${qty > 1 ? 's' : ''} reported. ${lines.join('. ')}.`;
       }
 
-      if (allResults.length === qty) {
-        // Send ONE consolidated escalation email for all units
-        vmm.sendEscalationEmail({
-          storeCode:        form.storeCode,
-          storeName:        form.storeName,
-          storeEmail:       form.storeEmail       || '',
-          fmName:           form.fmName           || '',
-          fmEmail:          form.fmEmail          || '',
-          vendorName:       form.vendorName        || '',
-          productName:      form.productName       || '',
-          natureOfComplaint: form.natureOfComplaint || '',
-          storeState:       form.state             || '',
-          storeCity:        form.city              || '',
-          complaints: allResults.map(r => ({
-            complaintno:     r.complaintno,
-            productLocation: r.productLocation,
-            natureOfProblem: r._nature        || '',
-            edcDate:         r.edcDate,
-            description:     form.remarks     || '',
-          })),
-          extraToEmails: extraTo.split(/[;,]/).map(s => s.trim()).filter(Boolean),
-          extraCcEmails: extraCc.split(/[;,]/).map(s => s.trim()).filter(Boolean),
-        }).catch(() => {});
-        setResults(allResults);
-        setResult(allResults[0]);
-        setSubmitted(true);
-      }
+      const baseRemarks  = wf.noneBrand ? `Brand info: ${wf.noneBrand}. ${form.remarks}` : form.remarks;
+      const fullRemarks  = unitDetails ? (unitDetails + (baseRemarks ? ` — ${baseRemarks}` : '')) : baseRemarks;
+      const firstUnitLoc = (unitLocations[0] && unitLocations[0].trim()) || form.productLocation;
+
+      const singlePayload = {
+        ...payload,
+        remarks:         fullRemarks,
+        productLocation: qty > 1 ? `${qty} units` : (firstUnitLoc || form.productLocation),
+      };
+
+      const res = await vmm.logComplaint(singlePayload);
+      if (!res.success) { setSubmitErr(res.message || 'Logging failed'); setSubmitting(false); return; }
+
+      const singleResult = { ...res, productLocation: singlePayload.productLocation };
+
+      // Send escalation email
+      vmm.sendEscalationEmail({
+        storeCode:         form.storeCode,
+        storeName:         form.storeName,
+        storeEmail:        form.storeEmail        || '',
+        fmName:            form.fmName            || '',
+        fmEmail:           form.fmEmail           || '',
+        vendorName:        form.vendorName         || '',
+        productName:       form.productName        || '',
+        natureOfComplaint: form.natureOfComplaint  || '',
+        storeState:        form.state              || '',
+        storeCity:         form.city               || '',
+        complaints: [{
+          complaintno:     res.complaintno,
+          productLocation: qty > 1 ? `${qty} units` : firstUnitLoc,
+          natureOfProblem: form.natureOfComplaint  || '',
+          edcDate:         res.edcDate,
+          description:     fullRemarks             || '',
+        }],
+        extraToEmails: extraTo.split(/[;,]/).map(s => s.trim()).filter(Boolean),
+        extraCcEmails: extraCc.split(/[;,]/).map(s => s.trim()).filter(Boolean),
+      }).catch(() => {});
+
+      setResults([singleResult]);
+      setResult(singleResult);
+      setSubmitted(true);
     } catch (err) {
       setSubmitErr('Could not reach server. Please check your connection and try again.');
     } finally {
@@ -748,28 +771,13 @@ export default function CaseLoggingForm() {
       <div className="success-wrap">
         <div className="success-card">
           <div className="success-check">✓</div>
-          <h2>{results.length > 1 ? `${results.length} Cases Logged!` : 'Case Logged Successfully'}</h2>
-
-          {results.length > 1 ? (
-            <>
-              <p className="case-id-label">{results.length} Complaint IDs Generated</p>
-              <div className="multi-ids">
-                {results.map((r, i) => (
-                  <div key={i} className="multi-id-row">
-                    <span className="multi-id-num">#{i + 1}</span>
-                    <span className="multi-id-val">{r.complaintno}</span>
-                    {r._type === 'warranty' && <span className="multi-id-tag warranty">Warranty</span>}
-                    {r._type === 'regular'  && warrantyQty > 0 && <span className="multi-id-tag regular">Regular</span>}
-                    {r._nature && <span className="multi-id-tag" style={{ background: '#f1f5f9', color: '#475569' }}>{r._nature}</span>}
-                  </div>
-                ))}
-              </div>
-            </>
-          ) : (
-            <>
-              <p className="case-id-label">Case ID</p>
-              <p className="case-id-value">{result.complaintno}</p>
-            </>
+          <h2>Case Logged Successfully</h2>
+          <p className="case-id-label">Case ID</p>
+          <p className="case-id-value">{result.complaintno}</p>
+          {quantity > 1 && (
+            <p style={{ fontSize: 13, color: '#6d28d9', background: '#ede9fe', borderRadius: 8, padding: '6px 14px', display: 'inline-block', marginBottom: 8 }}>
+              {quantity} AC units covered under this complaint
+            </p>
           )}
 
           <div className="success-grid">
@@ -780,11 +788,7 @@ export default function CaseLoggingForm() {
             <div><span>TAT</span><strong>{form.tatDays} day{form.tatDays > 1 ? 's' : ''}</strong></div>
             <div><span>Expected Closure</span><strong>{result.edcDate || (edc ? formatDate(edc) : '-')}</strong></div>
           </div>
-          <p className="escalation-note">
-            {results.length > 1
-              ? `1 escalation email sent with all ${results.length} units.`
-              : 'Escalation email has been triggered automatically.'}
-          </p>
+          <p className="escalation-note">Escalation email has been triggered automatically.</p>
           <button className="btn-primary" onClick={handleReset}>Log New Case</button>
         </div>
       </div>
@@ -829,7 +833,7 @@ export default function CaseLoggingForm() {
                 { label: 'Nature',          val: form.natureOfComplaint },
                 { label: 'Type / TAT',      val: `${form.complaintType} · ${form.tatDays}d` },
                 { label: 'Location',        val: form.productLocation },
-                { label: 'Units',           val: quantity + (warrantyQty > 0 ? ` (${quantity - warrantyQty} regular + ${warrantyQty} warranty)` : '') },
+                { label: 'Units',           val: quantity > 1 ? `${quantity} AC units (1 complaint)` : '1 AC unit' },
               ].map(({ label, val }) => (
                 <div key={label} className="clf-confirm-row">
                   <span className="clf-confirm-label">{label}</span>
@@ -895,7 +899,7 @@ export default function CaseLoggingForm() {
             <div className="clf-confirm-actions">
               <button type="button" className="clf-confirm-cancel" onClick={() => setShowConfirm(false)}>Go Back &amp; Edit</button>
               <button type="button" className="clf-confirm-ok" onClick={doSubmit}>
-                {quantity > 1 ? `Confirm — Log ${quantity} Cases` : 'Confirm — Log Case'}
+                Confirm — Log Case
               </button>
             </div>
           </div>
@@ -946,6 +950,34 @@ export default function CaseLoggingForm() {
               </div>
               {lookupMsg && (
                 <p className="search-err" style={{ color: lookupMsg.startsWith('✓') ? '#15803d' : '#b91c1c' }}>{lookupMsg}</p>
+              )}
+              {lookupMsg && !lookupMsg.startsWith('✓') && !showEmpReg && (
+                <button type="button" onClick={() => { setShowEmpReg(true); setEmpRegError(''); }} style={{ marginTop: 6, padding: '5px 12px', border: '1px solid #7c3aed', borderRadius: 6, background: '#fff', color: '#7c3aed', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>
+                  + Register New Employee
+                </button>
+              )}
+              {showEmpReg && (
+                <div style={{ marginTop: 10, padding: '12px 14px', border: '1px solid #e2e8f0', borderRadius: 8, background: '#f8fafc', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: '#1e293b' }}>Register New Employee</div>
+                  <input style={{ padding: '6px 10px', border: '1.5px solid #e2e8f0', borderRadius: 6, fontSize: 12, outline: 'none' }} placeholder="Employee Name *" value={empRegForm.name} onChange={e => setEmpRegForm(f => ({ ...f, name: e.target.value }))} />
+                  <input style={{ padding: '6px 10px', border: '1.5px solid #e2e8f0', borderRadius: 6, fontSize: 12, outline: 'none' }} placeholder="Employee Code *" value={empRegForm.code} onChange={e => setEmpRegForm(f => ({ ...f, code: e.target.value.toUpperCase() }))} />
+                  <input style={{ padding: '6px 10px', border: '1.5px solid #e2e8f0', borderRadius: 6, fontSize: 12, outline: 'none' }} placeholder="Store Code *" value={empRegForm.storeCode} onChange={e => setEmpRegForm(f => ({ ...f, storeCode: e.target.value.toUpperCase() }))} />
+                  <select style={{ padding: '6px 10px', border: '1.5px solid #e2e8f0', borderRadius: 6, fontSize: 12, background: '#fff' }} value={empRegForm.designation} onChange={e => setEmpRegForm(f => ({ ...f, designation: e.target.value }))}>
+                    <option value="">Designation (optional)</option>
+                    <option value="SM">SM</option>
+                    <option value="ASM">ASM</option>
+                    <option value="Staff">Staff</option>
+                    <option value="Security">Security</option>
+                    <option value="Other">Other</option>
+                  </select>
+                  {empRegError && <div style={{ fontSize: 11, color: '#dc2626', background: '#fef2f2', padding: '5px 8px', borderRadius: 5 }}>{empRegError}</div>}
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button type="button" onClick={() => { setShowEmpReg(false); setEmpRegError(''); }} style={{ flex: 1, padding: '6px', border: '1px solid #e2e8f0', borderRadius: 6, background: '#fff', color: '#64748b', fontSize: 12, cursor: 'pointer' }}>Cancel</button>
+                    <button type="button" onClick={handleEmpRegister} disabled={empRegLoading} style={{ flex: 2, padding: '6px', border: 'none', borderRadius: 6, background: '#7c3aed', color: '#fff', fontSize: 12, fontWeight: 600, cursor: 'pointer', opacity: empRegLoading ? .6 : 1 }}>
+                      {empRegLoading ? 'Registering…' : 'Register & Fill'}
+                    </button>
+                  </div>
+                </div>
               )}
               {(errors.employeeCode || errors.storeCode || memberErr || storeErr) && (
                 <p className="search-err">{errors.employeeCode || errors.storeCode || memberErr || storeErr}</p>
@@ -1114,12 +1146,6 @@ export default function CaseLoggingForm() {
                   </>
                 )}
                 {i === 1 && (
-                  <select className="wf-input" value={wf.category} onChange={e => setWf(w => ({ ...w, category: e.target.value }))}>
-                    <option value="">— Select category —</option>
-                    {categoryOptions.map(c => <option key={c} value={c}>{c}</option>)}
-                  </select>
-                )}
-                {i === 2 && (
                   <>
                     <ProductSearch
                       products={products}
@@ -1181,6 +1207,11 @@ export default function CaseLoggingForm() {
                     />
                     {errors.productName && <p className="err-msg">{errors.productName}</p>}
                   </>
+                )}
+                {i === 2 && (
+                  wf.category
+                    ? <div className="wf-input" style={{ background: '#f8fafc', color: '#374151', cursor: 'default', border: '1px solid #e2e8f0' }}>{wf.category}</div>
+                    : <div className="wf-input" style={{ background: '#f8fafc', color: '#94a3b8', cursor: 'default', border: '1px solid #e2e8f0', fontStyle: 'italic' }}>Auto-filled when product is selected</div>
                 )}
                 {i === 3 && (
                   <>
@@ -1524,7 +1555,7 @@ export default function CaseLoggingForm() {
           <div className="card">
             <h3 className="card-title">Number of AC Units</h3>
             <p className="hint" style={{ marginBottom: 12 }}>
-              Each AC unit gets its own complaint number. Set the total count below.
+              All AC units will be covered under <strong>1 complaint number</strong>. Add location and issue for each unit below.
             </p>
             <div className="qty-row">
               {[1,2,3,4,5,6,7,8,9,10].map(n => (
@@ -1568,8 +1599,7 @@ export default function CaseLoggingForm() {
                 {warrantyQty > 0 && (
                   <>
                     <div className="warranty-note">
-                      {quantity - warrantyQty} regular complaint{quantity - warrantyQty !== 1 ? 's' : ''} + {warrantyQty} warranty complaint{warrantyQty !== 1 ? 's' : ''} will be logged.
-                      Warranty complaints will use the AC Warranty nature automatically.
+                      1 complaint will be logged. {warrantyQty} unit{warrantyQty !== 1 ? 's' : ''} marked as warranty — these will use AC Warranty nature in the unit details.
                     </div>
                     <div className="field" style={{ marginTop: 12 }}>
                       <label>Warranty Vendor <span style={{ color: '#64748b', fontWeight: 400 }}>(manufacturer handling the claim)</span></label>
@@ -1587,7 +1617,7 @@ export default function CaseLoggingForm() {
                   </>
                 )}
                 {warrantyQty === 0 && quantity > 1 && (
-                  <p className="qty-note">{quantity} separate complaints will be logged — one per unit.</p>
+                  <p className="qty-note">1 complaint will be logged covering all {quantity} units.</p>
                 )}
               </div>
             )}
@@ -1651,9 +1681,7 @@ export default function CaseLoggingForm() {
         <div className="form-actions">
           <button type="button" className="btn-ghost" onClick={handleReset} disabled={submitting}>Clear Form</button>
           <button type="submit" className="btn-primary" disabled={submitting}>
-            {submitting
-              ? (quantity > 1 ? `Logging ${quantity} cases…` : 'Logging…')
-              : (quantity > 1 ? `Log ${quantity} Cases →` : 'Log Case →')}
+            {submitting ? 'Logging…' : 'Log Case →'}
           </button>
         </div>
       </form>

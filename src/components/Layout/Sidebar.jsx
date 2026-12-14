@@ -18,6 +18,7 @@ const ADMIN_NAV = [
   { label: 'Bulk Close',      icon: '✅', to: '/bulk-close'    },
   { label: 'Reports',         icon: '📊', to: '/reports'       },
   { label: 'User Management', icon: '👥', to: '/users'         },
+  { label: 'Vendor Master',   icon: '🏭', to: '/vendors'       },
   { label: 'Process Flow',    icon: '🔀', to: '/flow',             superadminOnly: true },
   { label: 'Email Flow',      icon: '📬', to: '/email-flow',       superadminOnly: true },
   { label: 'Master Data SQL', icon: '🗄️', to: '/master-data-flow', superadminOnly: true },
@@ -28,8 +29,9 @@ const USER_NAV = [
   {
     label: 'Complaints', icon: '📋',
     children: [
-      { label: 'Email Inbox', to: '/complaints/email'  },
-      { label: 'Search',      to: '/complaints/search' },
+      { label: 'Log New Case', to: '/complaints/add'    },
+      { label: 'Email Inbox',  to: '/complaints/email'  },
+      { label: 'Search',       to: '/complaints/search' },
     ],
   },
   { label: 'Follow-up', icon: '🔁', to: '/followup' },
