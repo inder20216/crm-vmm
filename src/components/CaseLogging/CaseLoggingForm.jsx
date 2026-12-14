@@ -247,6 +247,7 @@ export default function CaseLoggingForm() {
   const [loadingRecent,    setLoadingRecent]    = useState(false);
   const [autoFillNote,     setAutoFillNote]     = useState('');
   const [warrantyQty,      setWarrantyQty]      = useState(0);
+  const [multipleUnits,    setMultipleUnits]    = useState(false);
   const [warrantyVendor,   setWarrantyVendor]   = useState('');
   const [showConfirm,      setShowConfirm]      = useState(false);
   const [amcStatus,        setAmcStatus]        = useState('idle'); // idle|loading|found|not-applicable|error
@@ -589,7 +590,7 @@ export default function CaseLoggingForm() {
                : 'Enter the vendor name';
     if (isAmcWebhookMode && amcStatus !== 'found' && amcStatus !== 'not-applicable' && !form.vendorName)
       e.vendor = 'Enter the AMC vendor manually (store lookup unavailable)';
-    if (!form.productLocation.trim())                        e.productLocation = 'Product location is required';
+    if (!multipleUnits && !form.productLocation.trim())       e.productLocation = 'Product location is required';
     if (!form.remarks.trim())                                e.remarks         = 'Complaint description is required';
     if (ATTACHMENT_MANDATORY.includes(form.complaintType) && form.attachments.length === 0 && !noImage)
       e.attachments = `At least 1 attachment is mandatory for ${form.complaintType} complaints (or check "No image available")`;
@@ -658,66 +659,128 @@ export default function CaseLoggingForm() {
       agentName: currentUser?.name || '',
     };
     try {
-      const qty  = Math.max(1, Math.min(quantity, 20));
-      const wQty = Math.max(0, Math.min(warrantyQty, qty - 1));
+      const qty    = Math.max(1, Math.min(quantity, 20));
+      const wQty   = Math.max(0, Math.min(warrantyQty, qty));
+      const baseRem = wf.noneBrand ? `Brand info: ${wf.noneBrand}. ${form.remarks}` : form.remarks;
+      const wVendor = warrantyVendor || form.vendorName;
 
-      // Build unit-level details string to append to remarks
-      let unitDetails = '';
-      if (qty > 1 || unitLocations.some(l => l?.trim()) || unitNatures.some(n => n?.trim())) {
-        const lines = Array.from({ length: qty }, (_, i) => {
-          const loc    = (unitLocations[i] || '').trim() || form.productLocation || '';
-          const nat    = (unitNatures[i]   || '').trim();
-          const isW    = wQty > 0 && i >= (qty - wQty);
-          let line = `Unit ${i + 1}`;
-          if (loc) line += ` (${loc})`;
-          if (nat) line += `: ${nat}`;
-          if (isW) line += ' [Warranty]';
-          return line;
-        });
-        unitDetails = `${qty} AC unit${qty > 1 ? 's' : ''} reported. ${lines.join('. ')}.`;
-      }
+      const unitLoc = (i) => (unitLocations[i] || '').trim() || (multipleUnits ? '' : form.productLocation) || '';
 
-      const baseRemarks  = wf.noneBrand ? `Brand info: ${wf.noneBrand}. ${form.remarks}` : form.remarks;
-      const fullRemarks  = unitDetails ? (unitDetails + (baseRemarks ? ` — ${baseRemarks}` : '')) : baseRemarks;
-      const firstUnitLoc = (unitLocations[0] && unitLocations[0].trim()) || form.productLocation;
+      const buildLines = (fromIdx, toIdx, markW) => Array.from({ length: toIdx - fromIdx }, (_, j) => {
+        const idx = fromIdx + j;
+        const loc = unitLoc(idx);
+        const nat = (unitNatures[idx] || '').trim();
+        let line  = `Unit ${idx + 1}`;
+        if (loc) line += ` (${loc})`;
+        if (nat) line += `: ${nat}`;
+        if (markW) line += ' [Warranty]';
+        return line;
+      });
 
-      const singlePayload = {
-        ...payload,
-        remarks:         fullRemarks,
-        productLocation: qty > 1 ? `${qty} units` : (firstUnitLoc || form.productLocation),
-      };
-
-      const res = await vmm.logComplaint(singlePayload);
-      if (!res.success) { setSubmitErr(res.message || 'Logging failed'); setSubmitting(false); return; }
-
-      const singleResult = { ...res, productLocation: singlePayload.productLocation };
-
-      // Send escalation email
-      vmm.sendEscalationEmail({
+      const emailBase = {
         storeCode:         form.storeCode,
         storeName:         form.storeName,
         storeEmail:        form.storeEmail        || '',
         fmName:            form.fmName            || '',
         fmEmail:           form.fmEmail           || '',
-        vendorName:        form.vendorName         || '',
         productName:       form.productName        || '',
         natureOfComplaint: form.natureOfComplaint  || '',
         storeState:        form.state              || '',
         storeCity:         form.city               || '',
-        complaints: [{
-          complaintno:     res.complaintno,
-          productLocation: qty > 1 ? `${qty} units` : firstUnitLoc,
-          natureOfProblem: form.natureOfComplaint  || '',
-          edcDate:         res.edcDate,
-          description:     fullRemarks             || '',
-        }],
         extraToEmails: extraTo.split(/[;,]/).map(s => s.trim()).filter(Boolean),
         extraCcEmails: extraCc.split(/[;,]/).map(s => s.trim()).filter(Boolean),
-      }).catch(() => {});
+      };
 
-      setResults([singleResult]);
-      setResult(singleResult);
-      setSubmitted(true);
+      const isSplit       = wQty > 0 && wQty < qty;
+      const isAllWarranty = wQty > 0 && wQty === qty;
+      const amcQty        = qty - wQty;
+
+      if (isSplit) {
+        // --- 2 complaints: AMC units (0..amcQty-1) + Warranty units (amcQty..qty-1) ---
+        const amcLines  = buildLines(0, amcQty, false);
+        const amcDetails = `${amcQty} AMC AC unit${amcQty !== 1 ? 's' : ''} reported. ${amcLines.join('. ')}.`;
+        const amcRemarks = amcDetails + (baseRem ? ` — ${baseRem}` : '');
+        const firstAmcLoc = unitLoc(0) || form.productLocation;
+        const amcLoc = amcQty > 1 ? `${amcQty} AMC units` : firstAmcLoc;
+
+        const wLines   = buildLines(amcQty, qty, true);
+        const wDetails  = `${wQty} Warranty AC unit${wQty !== 1 ? 's' : ''} reported. ${wLines.join('. ')}.`;
+        const wRemarks  = wDetails + (baseRem ? ` — ${baseRem}` : '');
+        const firstWLoc = unitLoc(amcQty) || form.productLocation;
+        const wLoc = wQty > 1 ? `${wQty} Warranty units` : firstWLoc;
+
+        const [amcRes, wRes] = await Promise.all([
+          vmm.logComplaint({ ...payload, vendorName: form.vendorName, warrantyStatus: wf.warranty,     remarks: amcRemarks, productLocation: amcLoc }),
+          vmm.logComplaint({ ...payload, vendorName: wVendor,         warrantyStatus: 'Under Warranty', remarks: wRemarks,   productLocation: wLoc  }),
+        ]);
+
+        if (!amcRes.success) { setSubmitErr(amcRes.message || 'AMC complaint logging failed');      setSubmitting(false); return; }
+        if (!wRes.success)   { setSubmitErr(wRes.message   || 'Warranty complaint logging failed'); setSubmitting(false); return; }
+
+        vmm.sendEscalationEmail({ ...emailBase, vendorName: form.vendorName, complaints: [{
+          complaintno: amcRes.complaintno, productLocation: amcLoc,
+          natureOfProblem: form.natureOfComplaint || '', edcDate: amcRes.edcDate, description: amcRemarks,
+        }] }).catch(() => {});
+        vmm.sendEscalationEmail({ ...emailBase, vendorName: wVendor, complaints: [{
+          complaintno: wRes.complaintno, productLocation: wLoc,
+          natureOfProblem: form.natureOfComplaint || '', edcDate: wRes.edcDate, description: wRemarks,
+        }] }).catch(() => {});
+
+        setResults([
+          { ...amcRes, productLocation: amcLoc, _label: 'AMC' },
+          { ...wRes,   productLocation: wLoc,   _label: 'Warranty' },
+        ]);
+        setResult({ ...amcRes, productLocation: amcLoc });
+        setSubmitted(true);
+
+      } else {
+        // --- 1 complaint (all AMC, or all Warranty) ---
+        let unitDetails = '';
+        if (qty > 1 || unitLocations.some(l => l?.trim()) || unitNatures.some(n => n?.trim())) {
+          const lines = Array.from({ length: qty }, (_, i) => {
+            const loc = unitLoc(i);
+            const nat = (unitNatures[i] || '').trim();
+            let line  = `Unit ${i + 1}`;
+            if (loc) line += ` (${loc})`;
+            if (nat) line += `: ${nat}`;
+            if (isAllWarranty) line += ' [Warranty]';
+            return line;
+          });
+          unitDetails = `${qty} AC unit${qty > 1 ? 's' : ''} reported. ${lines.join('. ')}.`;
+        }
+
+        const fullRemarks  = unitDetails ? (unitDetails + (baseRem ? ` — ${baseRem}` : '')) : baseRem;
+        const firstUnitLoc = unitLoc(0) || form.productLocation;
+
+        const singlePayload = {
+          ...payload,
+          vendorName:      isAllWarranty ? wVendor : form.vendorName,
+          warrantyStatus:  isAllWarranty ? 'Under Warranty' : wf.warranty,
+          remarks:         fullRemarks,
+          productLocation: qty > 1 ? `${qty} units` : (firstUnitLoc || form.productLocation),
+        };
+
+        const res = await vmm.logComplaint(singlePayload);
+        if (!res.success) { setSubmitErr(res.message || 'Logging failed'); setSubmitting(false); return; }
+
+        const singleResult = { ...res, productLocation: singlePayload.productLocation };
+
+        vmm.sendEscalationEmail({
+          ...emailBase,
+          vendorName: singlePayload.vendorName || '',
+          complaints: [{
+            complaintno:     res.complaintno,
+            productLocation: qty > 1 ? `${qty} units` : firstUnitLoc,
+            natureOfProblem: form.natureOfComplaint  || '',
+            edcDate:         res.edcDate,
+            description:     fullRemarks             || '',
+          }],
+        }).catch(() => {});
+
+        setResults([singleResult]);
+        setResult(singleResult);
+        setSubmitted(true);
+      }
     } catch (err) {
       setSubmitErr('Could not reach server. Please check your connection and try again.');
     } finally {
@@ -737,6 +800,7 @@ export default function CaseLoggingForm() {
     setNoImage(false);
     setQuantity(1);
     setWarrantyQty(0);
+    setMultipleUnits(false);
     setWarrantyVendor('');
     setUnitLocations([]);
     setUnitNatures([]);
@@ -772,12 +836,26 @@ export default function CaseLoggingForm() {
         <div className="success-card">
           <div className="success-check">✓</div>
           <h2>Case Logged Successfully</h2>
-          <p className="case-id-label">Case ID</p>
-          <p className="case-id-value">{result.complaintno}</p>
-          {quantity > 1 && (
-            <p style={{ fontSize: 13, color: '#6d28d9', background: '#ede9fe', borderRadius: 8, padding: '6px 14px', display: 'inline-block', marginBottom: 8 }}>
-              {quantity} AC units covered under this complaint
-            </p>
+          {results.length > 1 ? (
+            <>
+              <p style={{ fontSize: 14, color: '#6d28d9', marginBottom: 8 }}>2 complaints logged (AMC + Warranty)</p>
+              {results.map((r, idx) => (
+                <div key={idx} style={{ marginBottom: 8 }}>
+                  <p className="case-id-label">{r._label} Case ID</p>
+                  <p className="case-id-value">{r.complaintno}</p>
+                </div>
+              ))}
+            </>
+          ) : (
+            <>
+              <p className="case-id-label">Case ID</p>
+              <p className="case-id-value">{result.complaintno}</p>
+              {quantity > 1 && (
+                <p style={{ fontSize: 13, color: '#6d28d9', background: '#ede9fe', borderRadius: 8, padding: '6px 14px', display: 'inline-block', marginBottom: 8 }}>
+                  {quantity} AC units covered under this complaint
+                </p>
+              )}
+            </>
           )}
 
           <div className="success-grid">
@@ -833,7 +911,13 @@ export default function CaseLoggingForm() {
                 { label: 'Nature',          val: form.natureOfComplaint },
                 { label: 'Type / TAT',      val: `${form.complaintType} · ${form.tatDays}d` },
                 { label: 'Location',        val: form.productLocation },
-                { label: 'Units',           val: quantity > 1 ? `${quantity} AC units (1 complaint)` : '1 AC unit' },
+                { label: 'Units', val: isAcProduct && quantity > 1
+                  ? (warrantyQty > 0 && warrantyQty < quantity
+                    ? `${quantity} ACs → 2 complaints (${quantity - warrantyQty} AMC + ${warrantyQty} Warranty)`
+                    : warrantyQty === quantity
+                    ? `${quantity} ACs — all Warranty (1 complaint)`
+                    : `${quantity} AC units (1 complaint)`)
+                  : (isAcProduct ? '1 AC unit' : '—') },
               ].map(({ label, val }) => (
                 <div key={label} className="clf-confirm-row">
                   <span className="clf-confirm-label">{label}</span>
@@ -1450,8 +1534,25 @@ export default function CaseLoggingForm() {
                 )}
                 {i === 6 && (
                   <>
-                    <input className={`wf-input ${errors.productLocation ? 'err' : ''}`} type="text" placeholder="e.g. Ground Floor near lift" value={form.productLocation} onChange={e => setForm(f => ({ ...f, productLocation: e.target.value }))} />
-                    {errors.productLocation && <p className="err-msg">{errors.productLocation}</p>}
+                    {isAcProduct && quantity > 1 && (
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, fontSize: 14, cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={multipleUnits}
+                          onChange={e => { setMultipleUnits(e.target.checked); if (e.target.checked) setForm(f => ({ ...f, productLocation: '' })); }}
+                        />
+                        Multiple Units — each AC is in a different location (set location per unit below)
+                      </label>
+                    )}
+                    {!multipleUnits && (
+                      <>
+                        <input className={`wf-input ${errors.productLocation ? 'err' : ''}`} type="text" placeholder="e.g. Ground Floor near lift" value={form.productLocation} onChange={e => setForm(f => ({ ...f, productLocation: e.target.value }))} />
+                        {errors.productLocation && <p className="err-msg">{errors.productLocation}</p>}
+                      </>
+                    )}
+                    {multipleUnits && isAcProduct && quantity > 1 && (
+                      <p className="hint" style={{ color: '#16a34a', marginTop: 4 }}>Location will be entered for each unit in the AC Units section below.</p>
+                    )}
                   </>
                 )}
                 {i === 7 && (
@@ -1557,6 +1658,17 @@ export default function CaseLoggingForm() {
             <p className="hint" style={{ marginBottom: 12 }}>
               All AC units will be covered under <strong>1 complaint number</strong>. Add location and issue for each unit below.
             </p>
+            <div className="field" style={{ marginBottom: 16 }}>
+              <label style={{ fontWeight: 500, fontSize: 14 }}>Product Type <span style={{ color: '#64748b', fontWeight: 400 }}>(e.g. Split, Cassette, Duct)</span></label>
+              <input
+                type="text"
+                className="wf-input"
+                placeholder="e.g. Split AC, Duct AC, Cassette AC…"
+                value={form.productType}
+                onChange={e => setForm(f => ({ ...f, productType: e.target.value }))}
+                style={{ marginTop: 6 }}
+              />
+            </div>
             <div className="qty-row">
               {[1,2,3,4,5,6,7,8,9,10].map(n => (
                 <button
@@ -1586,20 +1698,29 @@ export default function CaseLoggingForm() {
                 <div className="warranty-split-label">
                   Of these {quantity} ACs, how many are under warranty?
                 </div>
-                <div className="qty-row" style={{ marginTop: 8 }}>
-                  {Array.from({ length: quantity }, (_, i) => i).map(n => (
-                    <button
-                      key={n}
-                      type="button"
-                      className={`qty-btn ${warrantyQty === n ? 'active warranty' : ''}`}
-                      onClick={() => setWarrantyQty(n)}
-                    >{n}</button>
-                  ))}
+                <div className="qty-row" style={{ marginTop: 8, alignItems: 'center' }}>
+                  <input
+                    type="number"
+                    min={0}
+                    max={quantity}
+                    value={warrantyQty}
+                    onChange={e => setWarrantyQty(Math.max(0, Math.min(quantity, parseInt(e.target.value) || 0)))}
+                    className="qty-input"
+                    style={{ width: 70 }}
+                    placeholder="0"
+                  />
+                  <button
+                    type="button"
+                    className={`qty-btn${warrantyQty === quantity ? ' active warranty' : ''}`}
+                    onClick={() => setWarrantyQty(quantity)}
+                  >All</button>
                 </div>
                 {warrantyQty > 0 && (
                   <>
                     <div className="warranty-note">
-                      1 complaint will be logged. {warrantyQty} unit{warrantyQty !== 1 ? 's' : ''} marked as warranty — these will use AC Warranty nature in the unit details.
+                      {warrantyQty === quantity
+                        ? `All ${quantity} units under warranty — 1 complaint will be logged.`
+                        : `2 complaints will be logged: ${quantity - warrantyQty} AMC unit${quantity - warrantyQty !== 1 ? 's' : ''} + ${warrantyQty} Warranty unit${warrantyQty !== 1 ? 's' : ''} with separate vendors.`}
                     </div>
                     <div className="field" style={{ marginTop: 12 }}>
                       <label>Warranty Vendor <span style={{ color: '#64748b', fontWeight: 400 }}>(manufacturer handling the claim)</span></label>
