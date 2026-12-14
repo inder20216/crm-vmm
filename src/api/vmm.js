@@ -53,11 +53,17 @@ function resolveDemoWip(emailId) {
 // Cloud n8n — non-email workflows only
 const CLOUD = import.meta.env.VITE_CLOUD_API_BASE || '/cloud-webhook';
 
+async function throwWithServerError(r, path) {
+  let serverMsg = '';
+  try { serverMsg = (await r.json())?.error || ''; } catch { /* body wasn't JSON */ }
+  throw new Error(serverMsg || `${path} failed: ${r.status}`);
+}
+
 async function get(base, path, params = {}) {
   const url = new URL(`${base}/${path}`, window.location.origin);
   Object.entries(params).forEach(([k, v]) => { if (v !== '' && v != null) url.searchParams.set(k, v); });
   const r = await fetch(url.toString());
-  if (!r.ok) throw new Error(`${path} failed: ${r.status}`);
+  if (!r.ok) await throwWithServerError(r, path);
   return r.json();
 }
 
@@ -84,7 +90,7 @@ async function post(base, path, body) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
-  if (!r.ok) throw new Error(`${path} failed: ${r.status}`);
+  if (!r.ok) await throwWithServerError(r, path);
   return r.json();
 }
 
@@ -242,32 +248,45 @@ export const vmm = {
   postTeamsPreview:            (card) => post(SQL, 'vmm-teams-preview', card),
   previewEscalationInTeams:    (data) => post(SQL, 'vmm-teams-preview', buildTeamsEscalationCard(data)),
   sendClosureEmail:    (data)   => graph.sendClosureEmailDirect(data),
-  // vmm-recent-complaints has no live workflow — the SQL search endpoint with
-  // the `store` filter returns the same store complaint list.
-  getRecentComplaints: (code)   => get(SQL,  'vmm-search-complaints',   { store: code }),
-  searchComplaints:    (params) => get(SQL, 'vmm-search-complaints',    params),
-  dashboardStats:    (params = {}) => get(SQL, 'vmm-dashboard-stats', params),
-  getComplaintDetail:(ref)    => get(SQL, 'vmm-complaint-detail',   { no: ref }),
-  getUserRole:  (email)  => get(SQL, 'vmm-user-role',   { email }),
-  lookupCaller: (mobile) => get(SQL, 'vmm-sparktg-inbound', { mobile }),
-  getFollowUpComplaints: ()     => get(SQL,  'vmm-followup-complaints'),
-  updateComplaint:  (data)      => post(SQL, 'vmm-update-complaint',   data),
-  escalateComplaint:(data)      => post(SQL, 'vmm-escalate-complaint', data),
-  closeComplaint:   (data)      => post(SQL, 'vmm-close-complaint',    data),
-  notConnected:     (data)      => post(SQL, 'vmm-not-connected',      data),
-  updateEdc:        (data)      => post(SQL, 'vmm-update-edc',         data),
+  polishRemarks:       (text)   => post(BASE, 'vmm-ai-polish',           { text }),
+  getRecentComplaints: (code)   => get(PHP,  'vmm-recent-complaints',   { storeCode: code }),
+  searchComplaints:    (params) => get(PHP, 'vmm-search-complaints',    params),
+  dashboardStats:    (params = {}) => get(PHP, 'vmm-dashboard-stats', params),
+  getComplaintDetail:(ref)    => get(PHP, 'vmm-complaint-detail',   { no: ref }),
+  getUserRole:  (email)  => get(PHP, 'vmm-user-role',   { email }),
+  lookupCaller:     (mobile) => get(PHP,  'vmm-sparktg-inbound',  { mobile }),
+  addEmployee:      (data)   => post(PHP, 'vmm-add-employee',     data),
+  listEmployees:    ()       => get(PHP,  'vmm-employees-list'),
+  updateEmployee:   (data)   => post(PHP, 'vmm-update-employee',  data),
+  getFollowUpComplaints: ()         => get(PHP,  'vmm-followup-complaints'),
+  getStoreFollowups:    (code)     => get(PHP,  'vmm-store-followups',    { storecode: code }),
+  getStoreEmployees:    (code)     => get(PHP,  'vmm-store-employees',    { storecode: code }),
+  bulkNotConnected:     (data)     => post(PHP, 'vmm-bulk-not-connected', data),
+  getFollowupUsers:     ()         => get(PHP,  'vmm-followup-users'),
+  assignFollowups:      (data)     => post(PHP, 'vmm-assign-followup',   data),
+  selfAssign:           (data)     => post(PHP, 'vmm-self-assign',        data),
+  unassignFollowups:    (data)     => post(PHP, 'vmm-unassign-followup', data),
+  queueEmail:           (data)     => post(PHP, 'vmm-queue-email',       data),
+  getMyFollowups:       (userId)   => get(PHP,  'vmm-my-followups',      { user_id: userId }),
+  updateComplaint:  (data)      => post(PHP, 'vmm-update-complaint',   data),
+  escalateComplaint:(data)      => post(PHP, 'vmm-escalate-complaint', data),
+  closeComplaint:   (data)      => post(PHP, 'vmm-close-complaint',    data),
+  notConnected:     (data)      => post(PHP, 'vmm-not-connected',      data),
+  updateEdc:        (data)      => post(PHP, 'vmm-update-edc',         data),
 
   // ── Email — inbox & thread via n8n; all sending via Graph API ───────────────
   emailClaim:          (data)   => post(BASE, 'vmm-email-claim',         data),
   fetchInbox:         ()        => get(BASE, 'vmm-email-inbox').then(r => ({ emails: r.emails || [], isIncremental: false })),
   resetInboxDelta:    ()        => Promise.resolve(),
   searchEmails:       (q)       => graph.searchEmails(q),
+  searchSentEmails:   (q)       => graph.searchSentEmails(q),
   fetchSent:          ()        => graph.fetchSent(),
   fetchThread:        (convId)  => get(BASE, 'vmm-email-thread', { conversationId: convId }),
   sendEmailReply:     (data)    => graph.replyOnThread({ messageId: data.messageId, htmlBody: data.htmlBody, toEmail: data.toRecipients, ccEmails: data.ccRecipients }),
   categorizeEmail:    (messageId, categories) => graph.categorizeEmail(messageId, categories),
   markEmailRead:      (messageId) => graph.markAsRead(messageId),
   sendNewEmail:       (data)    => graph.sendSharedMailboxEmail(data),
+  sendEmailServer:    (data)    => post(PHP,  'vmm-send-email', data),
   logEmailActivity:  (data)   => post(BASE,  'vmm-email-log-activity', data),
   searchSentEmail:(complaintno, date) => get(BASE, 'vmm-search-sent-email', { complaintno, ...(date ? { date } : {}) }),
   sendFollowupEmail:(data) => DEMO_MODE ? demoEmailResult(data) : post(BASE, 'vmm-send-followup-email', data),
@@ -300,4 +319,24 @@ export const vmm = {
 
   // ── Reports ──────────────────────────────────────────
   getReports:        ()       => get(BASE, 'vmm-reports'),
+
+  // ── Store Vendor Master ──────────────────────────────
+  svList:        (params = {})  => get(PHP,  'vmm-sv-list',       params),
+  svSave:        (data)         => post(PHP, 'vmm-sv-save',       data),
+  svDelete:      (id)           => post(PHP, 'vmm-sv-delete',     { id }),
+  svImport:      (rows)         => post(PHP, 'vmm-sv-import',     { rows }),
+  svForStore:    (store, product, contract = 'AMC') =>
+                                   get(PHP, 'vmm-sv-for-store', { store, product, contract }),
+
+  // ── Vendor Contacts — escalation matrix ─────────────────────────────────
+  vcList:        (params = {})  => get(PHP,  'vmm-vc-list',       params),
+  vcSave:        (data)         => post(PHP, 'vmm-vc-save',       data),
+  vcDelete:      (id)           => post(PHP, 'vmm-vc-delete',     { id }),
+  vcImport:      (rows)         => post(PHP, 'vmm-vc-import',     { rows }),
+
+  // ── Missed Calls — Recent Missed / 2nd Round ─────────────────────────────
+  callEvent:         (data) => post(PHP, 'vmm-call-event',         data),
+  getMissedCalls:    ()     => get(PHP,  'vmm-missed-calls').then(r => r.calls || []),
+  getMissedCallClaims: ()   => get(PHP,  'vmm-missed-call-claims').then(r => r.claims || []),
+  claimMissedCall: (data)   => post(PHP, 'vmm-claim-missed-call', data),
 };

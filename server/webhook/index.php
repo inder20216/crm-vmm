@@ -1,12 +1,12 @@
 <?php
 /**
  * VMM CRM — PHP Webhook Router
- * Drop this file + .htaccess into /webhook/ on crmvmm.openmindservices.in
+ * Drop this file + .htaccess into /webhook/ on vmm.openmindservices.in
  * Replaces all n8n workflows for core CRM operations.
  */
 
 // ── CORS ──────────────────────────────────────────────────────────────────────
-$allowed = ['https://inder20216.github.io', 'http://localhost:5173', 'http://localhost:5174'];
+$allowed = ['https://inder20216.github.io', 'https://crmvmm.openmindservices.in', 'http://localhost:5173', 'http://localhost:5174'];
 $origin  = $_SERVER['HTTP_ORIGIN'] ?? '';
 if (in_array($origin, $allowed)) {
     header("Access-Control-Allow-Origin: $origin");
@@ -23,7 +23,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') { http_response_code(200); exit; }
 require_once __DIR__ . '/../common/constraints/dbconfig.php';
 $db = mysqli_connect(constant('dbhost'), constant('dbusername'), constant('dbpassword'), constant('dbname'));
 if (!$db) { http_response_code(500); echo json_encode(['success'=>false,'error'=>'DB connection failed']); exit; }
-mysqli_select_db($db, 'vmmdb'); // LIVE production DB (was demo_vmm during testing)
+mysqli_select_db($db, 'vmmdb');
 mysqli_set_charset($db, 'utf8mb4');
 $px = 'vmm_';
 
@@ -32,8 +32,8 @@ function ok($data = [])  { echo json_encode(array_merge(['success'=>true], $data
 function fail($msg, $code = 400) { http_response_code($code); echo json_encode(['success'=>false,'error'=>$msg]); exit; }
 function e($db, $v)       { return mysqli_real_escape_string($db, (string)($v ?? '')); }
 function q($db, $sql)     { $r = mysqli_query($db, $sql); if (!$r) throw new Exception(mysqli_error($db)); return $r; }
-function rows($db, $sql)  { $r = q($db,$sql); $a=[]; while($row=mysqli_fetch_assoc($r)) $a[]=$row; return $a; }
-function row($db, $sql)   { $r = q($db,$sql); return mysqli_fetch_assoc($r) ?: null; }
+function rows($db, $sql)  { $r = q($db,$sql); $a=[]; while($row=mysqli_fetch_assoc($r)) $a[]=$row; mysqli_free_result($r); return $a; }
+function row($db, $sql)   { $r = q($db,$sql); $row = mysqli_fetch_assoc($r); mysqli_free_result($r); return $row ?: null; }
 function now_()           { return date('Y-m-d H:i:s'); }
 function ensureCols($db, $table, $cols) {
     $existing = [];
@@ -81,12 +81,13 @@ $body   = json_decode(file_get_contents('php://input'), true) ?? [];
 $GET    = $_GET;
 $METHOD = $_SERVER['REQUEST_METHOD'];
 
+
 try {
     switch ($action) {
 
     // ── Reference data ────────────────────────────────────────────────────────
     case 'vmm-sp-products':
-        $r = rows($db, "SELECT id, name, code, shortName FROM {$px}products WHERE is_deleted='No' AND status='1' ORDER BY name");
+        $r = rows($db, "SELECT id, name, shortName FROM {$px}products WHERE is_deleted='No' AND status='1' ORDER BY name");
         ok(['products' => $r]);
 
     case 'vmm-sp-natures':
@@ -99,7 +100,8 @@ try {
 
     case 'vmm-sp-delay-reasons':
         $r = rows($db, "SELECT id, name, tat FROM {$px}delayreasons WHERE is_deleted='No' ORDER BY name");
-        $s = rows($db, "SELECT id, reasonid, name FROM {$px}subdelayreasons WHERE is_deleted='No' ORDER BY name");
+        $subTbl = row($db, "SHOW TABLES LIKE '{$px}subdelayreasons'");
+        $s = $subTbl ? rows($db, "SELECT id, reasonid, name FROM {$px}subdelayreasons WHERE is_deleted='No' ORDER BY name") : [];
         ok(['reasons' => $r, 'subReasons' => $s]);
 
     case 'vmm-master-data':
@@ -186,7 +188,7 @@ try {
             fail("Unknown sheet: $sheet", 404);
         }
 
-    // ── Store-wise AMC vendors (production vmmdb) ──────────────────────────────
+    // ── AMC vendor management (production vmmdb) ─────────────────────────────
     case 'vmm-amc-vendors':
         $r = rows($db, "SELECT store_code       AS storeCode,
                                store_name       AS storeName,
@@ -233,7 +235,6 @@ try {
             'vendorPhone' => $vendorPhone,
         ]]);
 
-    // ── AMC bulk import (blank cells never erase an existing email/phone) ──────
     case 'vmm-amc-vendors-import':
         if ($METHOD !== 'POST') fail('POST required');
         $input = is_array($body['rows'] ?? null) ? $body['rows'] : [];
@@ -349,6 +350,390 @@ try {
                     updated_at   = NOW()");
         ok(['imported' => count($values)]);
 
+    // ── Store Vendor Master (unified: AC / Lift / Pest / Sensormatic / Fire) ──────
+    case 'vmm-sv-list':
+        if (!tableExistsIn($db, 'vmmdb', 'vmm_store_vendors'))
+            fail('vmm_store_vendors not installed — run docs/sql/vmm_store_vendors.sql', 503);
+        $where = ["is_active = 1"];
+        if (!empty($GET['product']))  $where[] = "product_type  = '" . e($db,$GET['product'])  . "'";
+        if (!empty($GET['contract'])) $where[] = "contract_type = '" . e($db,$GET['contract']) . "'";
+        if (!empty($GET['state']))    $where[] = "state         = '" . e($db,$GET['state'])    . "'";
+        if (!empty($GET['search'])) {
+            $s = e($db,$GET['search']);
+            $where[] = "(store_code LIKE '%$s%' OR store_name LIKE '%$s%' OR vendor_name LIKE '%$s%' OR state LIKE '%$s%' OR region LIKE '%$s%')";
+        }
+        $wClause = implode(' AND ', $where);
+        $r = rows($db, "SELECT id, store_code, store_name, state, region, product_type, contract_type,
+                               vendor_name, vendor_email, vendor_contact, vendor_mobile,
+                               amc_start, amc_end, notes, is_active, updated_at
+                        FROM vmmdb.vmm_store_vendors
+                        WHERE $wClause
+                        ORDER BY product_type, state, store_code");
+        ok(['rows' => $r, 'total' => count($r)]);
+
+    case 'vmm-sv-save':
+        if ($METHOD !== 'POST') fail('POST required');
+        if (!tableExistsIn($db, 'vmmdb', 'vmm_store_vendors'))
+            fail('vmm_store_vendors not installed — run docs/sql/vmm_store_vendors.sql', 503);
+        $productType = trim((string)($body['product_type'] ?? ''));
+        $vendorName  = trim((string)($body['vendor_name']  ?? ''));
+        if (!$productType || !$vendorName) fail('product_type and vendor_name are required');
+        $id = intval($body['id'] ?? 0);
+        $fields = ['store_code','store_name','state','region','product_type','contract_type',
+                   'vendor_name','vendor_email','vendor_contact','vendor_mobile','amc_start','amc_end','notes'];
+        $sets = [];
+        foreach ($fields as $f) {
+            $v = $body[$f] ?? null;
+            $sets[] = "`$f` = " . (($v === null || $v === '') ? 'NULL' : "'" . e($db,(string)$v) . "'");
+        }
+        $sets[] = "is_active = 1, updated_at = NOW()";
+        $setSql = implode(', ', $sets);
+        if ($id > 0) {
+            q($db, "UPDATE vmmdb.vmm_store_vendors SET $setSql WHERE id = $id");
+            ok(['id' => $id]);
+        } else {
+            q($db, "INSERT INTO vmmdb.vmm_store_vendors SET $setSql");
+            ok(['id' => mysqli_insert_id($db)]);
+        }
+
+    case 'vmm-sv-delete':
+        if ($METHOD !== 'POST') fail('POST required');
+        if (!tableExistsIn($db, 'vmmdb', 'vmm_store_vendors'))
+            fail('vmm_store_vendors not installed — run docs/sql/vmm_store_vendors.sql', 503);
+        $id = intval($body['id'] ?? 0);
+        if (!$id) fail('id required');
+        q($db, "UPDATE vmmdb.vmm_store_vendors SET is_active=0, updated_at=NOW() WHERE id=$id");
+        ok(['deleted' => $id]);
+
+    case 'vmm-sv-import':
+        if ($METHOD !== 'POST') fail('POST required');
+        if (!tableExistsIn($db, 'vmmdb', 'vmm_store_vendors'))
+            fail('vmm_store_vendors not installed — run docs/sql/vmm_store_vendors.sql', 503);
+        $input = is_array($body['rows'] ?? null) ? $body['rows'] : [];
+        if (!$input) fail('No rows provided');
+        $inserted = 0; $updated = 0; $skipped = 0;
+        foreach ($input as $row) {
+            $pt = trim((string)($row['product_type'] ?? ''));
+            $vn = trim((string)($row['vendor_name']  ?? ''));
+            if (!$pt || !$vn) { $skipped++; continue; }
+            $sc  = e($db, $row['store_code']    ?? '');
+            $sn  = e($db, $row['store_name']    ?? '');
+            $st  = e($db, $row['state']         ?? '');
+            $reg = e($db, $row['region']        ?? '');
+            $ct  = e($db, $row['contract_type'] ?? 'AMC');
+            $vpt = e($db, $pt);
+            $vnn = e($db, $vn);
+            $ve  = e($db, $row['vendor_email']   ?? '');
+            $vc  = e($db, $row['vendor_contact'] ?? '');
+            $vm  = e($db, $row['vendor_mobile']  ?? '');
+            $as  = e($db, $row['amc_start']      ?? '');
+            $ae  = e($db, $row['amc_end']        ?? '');
+            $nt  = e($db, $row['notes']          ?? '');
+            $scVal  = $sc  ? "'$sc'"  : 'NULL';
+            $snVal  = $sn  ? "'$sn'"  : 'NULL';
+            $stVal  = $st  ? "'$st'"  : 'NULL';
+            $regVal = $reg ? "'$reg'" : 'NULL';
+            $veVal  = $ve  ? "'$ve'"  : 'NULL';
+            $vcVal  = $vc  ? "'$vc'"  : 'NULL';
+            $vmVal  = $vm  ? "'$vm'"  : 'NULL';
+            $asVal  = $as  ? "'$as'"  : 'NULL';
+            $aeVal  = $ae  ? "'$ae'"  : 'NULL';
+            $ntVal  = $nt  ? "'$nt'"  : 'NULL';
+            $r = mysqli_query($db,
+                "INSERT INTO vmmdb.vmm_store_vendors
+                    (store_code, store_name, state, region, product_type, contract_type,
+                     vendor_name, vendor_email, vendor_contact, vendor_mobile, amc_start, amc_end, notes, is_active)
+                 VALUES ($scVal,$snVal,$stVal,$regVal,'$vpt','$ct','$vnn',$veVal,$vcVal,$vmVal,$asVal,$aeVal,$ntVal,1)
+                 ON DUPLICATE KEY UPDATE
+                    store_name=COALESCE(NULLIF('$sn',''),store_name),
+                    vendor_name='$vnn',
+                    vendor_email=COALESCE(NULLIF('$ve',''),vendor_email),
+                    vendor_contact=COALESCE(NULLIF('$vc',''),vendor_contact),
+                    vendor_mobile=COALESCE(NULLIF('$vm',''),vendor_mobile),
+                    amc_start=COALESCE(NULLIF('$as',''),amc_start),
+                    amc_end=COALESCE(NULLIF('$ae',''),amc_end),
+                    notes=COALESCE(NULLIF('$nt',''),notes),
+                    is_active=1, updated_at=NOW()");
+            if (!$r) { $skipped++; continue; }
+            mysqli_affected_rows($db) === 1 ? $inserted++ : $updated++;
+        }
+        ok(['inserted' => $inserted, 'updated' => $updated, 'skipped' => $skipped]);
+
+    case 'vmm-sv-for-store':
+        if (!tableExistsIn($db, 'vmmdb', 'vmm_store_vendors'))
+            fail('vmm_store_vendors not installed — run docs/sql/vmm_store_vendors.sql', 503);
+        $sc = e($db, $GET['store']   ?? '');
+        $pt = e($db, $GET['product'] ?? '');
+        $ct = e($db, $GET['contract'] ?? 'AMC');
+        if (!$sc || !$pt) fail('store and product are required');
+        $r = row($db, "SELECT vendor_name, vendor_email, vendor_contact, vendor_mobile, amc_start, amc_end
+                       FROM vmmdb.vmm_store_vendors
+                       WHERE store_code='$sc' AND product_type='$pt' AND contract_type='$ct' AND is_active=1
+                       LIMIT 1");
+        ok(['vendor' => $r]);
+
+    // ── Vendor Contacts — escalation matrix (vmm_vendor_contacts) ─────────────
+    case 'vmm-vc-list':
+        if (!tableExistsIn($db, 'vmmdb', 'vmm_vendor_contacts')) fail('vmm_vendor_contacts not found', 503);
+        $where = ["is_active=1"];
+        if (!empty($GET['vendor']))  $where[] = "vendor_name LIKE '%" . e($db,$GET['vendor'])  . "%'";
+        if (!empty($GET['product'])) $where[] = "product_type='" . e($db,$GET['product']) . "'";
+        if (!empty($GET['region']))  $where[] = "region='"        . e($db,$GET['region'])  . "'";
+        if (!empty($GET['state']))   $where[] = "state='"         . e($db,$GET['state'])   . "'";
+        if (!empty($GET['level']))   $where[] = "escalation_level=" . (int)$GET['level'];
+        if (!empty($GET['search'])) {
+            $s = e($db, $GET['search']);
+            $where[] = "(vendor_name LIKE '%$s%' OR contact_name LIKE '%$s%' OR contact_email LIKE '%$s%' OR region LIKE '%$s%' OR state LIKE '%$s%')";
+        }
+        $w = implode(' AND ', $where);
+        $r = rows($db, "SELECT * FROM vmmdb.vmm_vendor_contacts WHERE $w ORDER BY vendor_name, product_type, escalation_level, region, state");
+        ok(['rows' => $r, 'total' => count($r)]);
+
+    case 'vmm-vc-save':
+        if ($METHOD !== 'POST') fail('POST required');
+        if (!tableExistsIn($db, 'vmmdb', 'vmm_vendor_contacts')) fail('vmm_vendor_contacts not found', 503);
+        $id          = (int)($body['id'] ?? 0);
+        $vendor_name = trim($body['vendor_name'] ?? '');
+        $product_type= trim($body['product_type'] ?? '');
+        if (!$vendor_name || !$product_type) fail('vendor_name and product_type are required');
+        $fields = ['vendor_name','product_type','region','state','city','escalation_level',
+                   'contact_name','contact_role','contact_email','contact_mobile','contact_phone','notes'];
+        if ($id) {
+            $sets = [];
+            foreach ($fields as $f) {
+                $v = $body[$f] ?? null;
+                $sets[] = "`$f`=" . ($v === null || $v === '' ? 'NULL' : "'" . e($db,$v) . "'");
+            }
+            $sets[] = "updated_at=NOW()";
+            q($db, "UPDATE vmmdb.vmm_vendor_contacts SET " . implode(',', $sets) . " WHERE id=$id");
+            ok(['id' => $id]);
+        } else {
+            $data = ['is_active' => 1];
+            foreach ($fields as $f) $data[$f] = $body[$f] ?? null;
+            $id = insertAvailable($db, 'vmm_vendor_contacts', $data);
+            ok(['id' => $id]);
+        }
+
+    case 'vmm-vc-delete':
+        if ($METHOD !== 'POST') fail('POST required');
+        if (!tableExistsIn($db, 'vmmdb', 'vmm_vendor_contacts')) fail('vmm_vendor_contacts not found', 503);
+        $id = (int)($body['id'] ?? 0);
+        if (!$id) fail('id required');
+        q($db, "UPDATE vmmdb.vmm_vendor_contacts SET is_active=0 WHERE id=$id");
+        ok(['deleted' => $id]);
+
+    case 'vmm-vc-import':
+        if ($METHOD !== 'POST') fail('POST required');
+        if (!tableExistsIn($db, 'vmmdb', 'vmm_vendor_contacts')) fail('vmm_vendor_contacts not found', 503);
+        $rows_in  = $body['rows'] ?? [];
+        if (!is_array($rows_in) || !count($rows_in)) fail('rows array required');
+        $inserted = 0; $updated = 0; $skipped = 0;
+        $fields   = ['vendor_name','product_type','region','state','city','escalation_level',
+                     'contact_name','contact_role','contact_email','contact_mobile','contact_phone','notes'];
+        foreach ($rows_in as $row_in) {
+            $vn = trim($row_in['vendor_name'] ?? '');
+            $pt = trim($row_in['product_type'] ?? '');
+            if (!$vn || !$pt) { $skipped++; continue; }
+            $lvl = (int)($row_in['escalation_level'] ?? 1);
+            $rgn = trim($row_in['region'] ?? '');
+            $st  = trim($row_in['state']  ?? '');
+            $cn  = trim($row_in['contact_name'] ?? '');
+            $existing = row($db, "SELECT id FROM vmmdb.vmm_vendor_contacts
+                WHERE vendor_name='" . e($db,$vn) . "' AND product_type='" . e($db,$pt) . "'
+                  AND escalation_level=$lvl AND region='" . e($db,$rgn) . "' AND state='" . e($db,$st) . "'
+                  AND contact_name='" . e($db,$cn) . "' LIMIT 1");
+            if ($existing) {
+                $sets = [];
+                foreach ($fields as $f) {
+                    $v = $row_in[$f] ?? null;
+                    $sets[] = "`$f`=" . ($v === null || $v === '' ? 'NULL' : "'" . e($db,$v) . "'");
+                }
+                $sets[] = "is_active=1"; $sets[] = "updated_at=NOW()";
+                q($db, "UPDATE vmmdb.vmm_vendor_contacts SET " . implode(',', $sets) . " WHERE id={$existing['id']}");
+                $updated++;
+            } else {
+                $data = ['is_active' => 1];
+                foreach ($fields as $f) $data[$f] = $row_in[$f] ?? null;
+                insertAvailable($db, 'vmm_vendor_contacts', $data);
+                $inserted++;
+            }
+        }
+        ok(['inserted' => $inserted, 'updated' => $updated, 'skipped' => $skipped]);
+
+    // ── Missed Calls — call event capture (from DialerPanel show_dialer / hide_dialer) ──
+    // Mirrors how PSRI's n8n call_log_upsert webhook works, but in PHP.
+    // 'started' writes a pending row; 'ended' enriches via SparkTG agent-recent-calls
+    // then marks status='enriched'. vmm-missed-calls reads only enriched rows.
+    case 'vmm-call-event':
+        if ($METHOD !== 'POST') fail('POST required');
+
+        $evType    = (string)($body['event']      ?? '');
+        $callId    = e($db, $body['callId']        ?? '');
+        $agentEmail = e($db, $body['agentEmail']   ?? '');
+
+        if (!$callId) fail('callId required');
+
+        if ($evType === 'started') {
+            $evPhone = e($db, $body['phone']       ?? '');
+            $evDir   = e($db, $body['direction']   ?? '');
+            $evAt    = e($db, $body['startedAt']   ?? date('Y-m-d H:i:s'));
+            // Upsert — a duplicate show_dialer for the same callId is harmless
+            $existing = row($db, "SELECT id FROM vmmdb.vmm_call_logs WHERE call_txn_id='$callId' LIMIT 1");
+            if (!$existing) {
+                q($db, "INSERT INTO vmmdb.vmm_call_logs (call_txn_id, direction, phone, agent_email, status, started_at)
+                        VALUES ('$callId','$evDir','$evPhone','$agentEmail','pending','$evAt')");
+            }
+            ok(['written' => 'started']);
+        }
+
+        if ($evType === 'ended') {
+            $evEndAt = e($db, $body['endedAt'] ?? date('Y-m-d H:i:s'));
+
+            // ── SparkTG enrichment ───────────────────────────────────────────────
+            // Query SparkTG's agent-recent-calls to get real disposition + duration.
+            // Credentials are defined in dbconfig.php as constants — never hardcoded here.
+            // Endpoint format confirmed from PSRI/sparktg.php (live-tested 2026-10-16):
+            //   GET https://telephonycloud.co.in/api/v1/agent-recent-calls
+            //       ?recent_txn_id={callId}&svc-id={serviceId}
+            //   Authorization: Basic base64(account_id:api_key)
+            $stgUser = defined('SPARKTG_ACCOUNT_ID') ? constant('SPARKTG_ACCOUNT_ID') : '';
+            $stgPass = defined('SPARKTG_API_KEY')    ? constant('SPARKTG_API_KEY')    : '';
+            $stgSvc  = defined('SPARKTG_SVC_ID')     ? constant('SPARKTG_SVC_ID')     : '';
+
+            $disp    = '';
+            $durSec  = 0;
+
+            if ($stgUser && $stgPass) {
+                $stgUrl = 'https://telephonycloud.co.in/api/v1/agent-recent-calls'
+                        . '?recent_txn_id=' . rawurlencode($callId)
+                        . '&svc-id='        . rawurlencode($stgSvc);
+                $authHeader = 'Authorization: Basic ' . base64_encode($stgUser . ':' . $stgPass);
+                $stgCtx = stream_context_create(['http' => [
+                    'method'          => 'GET',
+                    'header'          => $authHeader . "\r\n",
+                    'timeout'         => 10,
+                    'ignore_errors'   => true,
+                ]]);
+                $stgRaw = @file_get_contents($stgUrl, false, $stgCtx);
+                if ($stgRaw) {
+                    $stgData = json_decode($stgRaw, true);
+                    $records = [];
+                    if (is_array($stgData)) {
+                        if (isset($stgData['data'])    && is_array($stgData['data']))    $records = $stgData['data'];
+                        elseif (isset($stgData['records']) && is_array($stgData['records'])) $records = $stgData['records'];
+                        elseif (isset($stgData[0]))                                           $records = $stgData;
+                    }
+                    foreach ($records as $r) {
+                        if (!is_array($r)) continue;
+                        $xnid = (string)($r['xnid'] ?? $r['id'] ?? $r['callTxnId'] ?? '');
+                        if ($xnid !== $callId) continue;
+                        $disp   = (string)($r['disposition'] ?? $r['call_status'] ?? $r['status'] ?? '');
+                        $durSec = (int)($r['duration_seconds'] ?? $r['duration'] ?? $r['talk_time'] ?? $r['call_duration'] ?? 0);
+                        break;
+                    }
+                }
+            }
+
+            $dispE   = e($db, $disp);
+            $durSecI = (int)$durSec;
+            q($db, "UPDATE vmmdb.vmm_call_logs SET
+                        status='enriched', disposition='$dispE',
+                        duration_seconds=$durSecI, ended_at='$evEndAt'
+                    WHERE call_txn_id='$callId'");
+            ok(['written' => 'ended', 'enriched' => ($stgUser && $stgPass)]);
+        }
+
+        fail('event must be started or ended');
+
+    // ── Missed Calls — Recent Missed / 2nd Round ───────────────────────────────
+    // Reads from vmm_call_logs (enriched rows only), runs the same state machine
+    // as PSRI's missed_calls_compute() (missed_calls.php). Two outbound callback
+    // attempts cap: after 2 failed callbacks the number drops off the list.
+    case 'vmm-missed-calls':
+        // Ensure call_logs table exists before querying
+        if (!tableExistsIn($db, 'vmmdb', 'vmm_call_logs')) {
+            ok(['calls' => [], 'total' => 0]);
+        }
+
+        // 15-day lookback — same as PSRI (no row-cap issue since we query our own DB)
+        $mcRows = rows($db, "SELECT cl.phone, cl.direction, cl.disposition,
+                                     cl.duration_seconds, cl.started_at,
+                                     e.name AS contact_name
+                              FROM vmmdb.vmm_call_logs cl
+                              LEFT JOIN vmmdb.vmm_employees e ON e.mobileno = cl.phone AND e.is_deleted = 'No'
+                              WHERE cl.phone != '' AND cl.status = 'enriched'
+                                AND cl.started_at >= DATE_SUB(NOW(), INTERVAL 15 DAY)
+                              ORDER BY cl.started_at ASC");
+
+        // ── State machine — exact mirror of PSRI missed_calls_compute() ────────
+        // Phone normalisation: handles country-code-dropped short numbers
+        // (same fix as PSRI 2026-11-18 — zero-pad to 10 for grouping key).
+        $mcByPhone = [];
+        foreach ($mcRows as $r) {
+            $key = (string)$r['phone'];
+            if (strlen($key) < 10) $key = str_pad($key, 10, '0', STR_PAD_LEFT);
+            $mcByPhone[$key][] = $r;
+        }
+
+        $mcResults = [];
+        $MC_MAX_ATTEMPTS = 2;
+
+        foreach ($mcByPhone as $mcPhone => $mcCalls) {
+            $streakStart = null;
+            $attempts    = 0;
+            foreach ($mcCalls as $c) {
+                $explicitlyMissed = (bool) preg_match('/missed|no.?answer/i', (string)$c['disposition']);
+                $answered = !$explicitlyMissed && (int)$c['duration_seconds'] > 0;
+
+                if ($answered) {
+                    $streakStart = null;
+                    $attempts    = 0;
+                    continue;
+                }
+                if ($c['direction'] === 'inbound') {
+                    $streakStart = $c;
+                    $attempts    = 0;
+                } elseif ($c['direction'] === 'outbound' && $streakStart !== null) {
+                    $attempts++;
+                    if ($attempts >= $MC_MAX_ATTEMPTS) {
+                        $streakStart = null;
+                        $attempts    = 0;
+                    }
+                }
+            }
+
+            if ($streakStart === null) continue;
+
+            $rawPhone = (string)$streakStart['phone'];
+            $outPhone = strlen($rawPhone) < 10 ? ('+91' . $rawPhone) : $rawPhone;
+
+            $mcResults[] = [
+                'phone'       => $outPhone,
+                'stage'       => $attempts >= 1 ? 2 : 1,
+                'missedSince' => $streakStart['started_at'],
+                'contactName' => $streakStart['contact_name'] ?? '',
+            ];
+        }
+        ok(['calls' => $mcResults, 'total' => count($mcResults)]);
+
+    // ── Cross-agent claim coordination (3-min TTL, same as PSRI MISSED_CALL_CLAIM_TTL_SECONDS=180) ──
+    case 'vmm-missed-call-claims':
+        $claims = rows($db, "SELECT phone, agent_id, agent_name, claimed_at
+                             FROM vmmdb.vmm_missed_call_claims
+                             WHERE claimed_at >= DATE_SUB(NOW(), INTERVAL 180 SECOND)");
+        ok(['claims' => $claims]);
+
+    case 'vmm-claim-missed-call':
+        if ($METHOD !== 'POST') fail('POST required');
+        $clPhone     = e($db, $body['phone']     ?? '');
+        $clAgentId   = e($db, $body['agentId']   ?? '');
+        $clAgentName = e($db, $body['agentName'] ?? '');
+        if (!$clPhone) fail('phone required');
+        q($db, "INSERT INTO vmmdb.vmm_missed_call_claims (phone, agent_id, agent_name, claimed_at)
+                VALUES ('$clPhone','$clAgentId','$clAgentName',NOW())
+                ON DUPLICATE KEY UPDATE agent_id='$clAgentId', agent_name='$clAgentName', claimed_at=NOW()");
+        ok(['claimed' => true]);
+
     case 'vmm-sp-vendors':
         $r = rows($db, "SELECT id, name FROM {$px}vendors WHERE is_deleted='No' AND status='1' ORDER BY name");
         ok(['vendors' => $r]);
@@ -411,10 +796,15 @@ try {
         $b = $body;
 
         $complaintno = '';
-        // Generate complaint number
-        q($db, "CALL generateReferenceNo(@lastid)");
-        $r2 = row($db, "SELECT @lastid as cno");
-        $base_no = date('ymd') . $r2['cno'];
+        // Generate complaint number — increment vmm_referenceno directly
+        $refRow = row($db, "SELECT id, lastno FROM {$px}referenceno ORDER BY id DESC LIMIT 1");
+        $newRefNo = ($refRow ? (int)$refRow['lastno'] : 0) + 1;
+        if ($refRow) {
+            q($db, "UPDATE {$px}referenceno SET lastno=$newRefNo WHERE id=" . (int)$refRow['id']);
+        } else {
+            q($db, "INSERT INTO {$px}referenceno (lastno) VALUES ($newRefNo)");
+        }
+        $base_no = date('ymd') . $newRefNo;
         $prefix_code = e($db, $b['prefixCode'] ?? '');
         $complaintno = $prefix_code ? $prefix_code . '-' . $base_no : $base_no;
 
@@ -452,16 +842,18 @@ try {
 
         mysqli_begin_transaction($db);
         try {
+            $tat_days = (int)($b['tat'] ?? 0);
+            $edc_val  = $tat_days > 0 ? "'" . date('Y-m-d', strtotime("+$tat_days days")) . "'" : 'NULL';
             $ins_complaint = "INSERT INTO {$px}complaints
                 (complaintno,storerefid,productid,productcode,productname,producttype,vendorname,vendorid,
-                 productmodel,productlocation,typeofcomplaint,natureofproblem,tat,description,uid,created,updated,is_deleted)
+                 productmodel,productlocation,typeofcomplaint,natureofproblem,tat,closuredate,uid,created,updated,is_deleted)
                 VALUES (
                 '$complaintno',$storerefid,
                 " . (int)($b['productid']??0) . ",'" . e($db,$b['productCode']??'') . "','" . e($db,$b['productname']??'') . "',
                 '" . e($db,$b['producttype']??'') . "','" . e($db,$b['vendorName']??'') . "'," . (int)($b['vendorId']??0) . ",
                 '" . e($db,$b['productModel']??'') . "','" . e($db,$b['productLocation']??'') . "',
                 '" . e($db,$b['typeOfComplaints']??'') . "','" . e($db,$b['natureOfProblem']??'') . "',
-                " . (int)($b['tat']??0) . ",'" . e($db,$b['description']??'') . "'," . (int)($b['uid']??1) . ",NOW(),NOW(),'No')";
+                " . (int)($b['tat']??0) . ",$edc_val," . (int)($b['uid']??1) . ",NOW(),NOW(),'No')";
             q($db, $ins_complaint);
             $complaintid = mysqli_insert_id($db);
 
@@ -485,7 +877,7 @@ try {
             s.empname, s.empmobileno, l.status, l.remarks, l.created as log_created
             FROM {$px}complaints c
             JOIN {$px}complaintstores s ON s.id=c.storerefid
-            JOIN (SELECT * FROM {$px}complaintlogs l1 WHERE l1.id=(SELECT MAX(id) FROM {$px}complaintlogs l2 WHERE l2.complaintid=l1.complaintid AND l2.is_deleted='No')) l ON l.complaintid=c.id
+            JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}complaintlogs WHERE is_deleted='No') _l WHERE _l.rn=1) l ON l.complaintid=c.id
             WHERE c.is_deleted='No' AND c.complaintno='$no' LIMIT 1");
         if (!$r) fail('Complaint not found', 404);
         ok(['complaint' => $r]);
@@ -497,7 +889,9 @@ try {
         $complaintId = (int)($b['complaintId'] ?? 0);
         if (!$complaintId) fail('complaintId required');
 
-        $status         = e($db, $b['status']          ?? 'Updated');
+        // Always use the actual last status from DB — a plain update must never change complaint status
+        $lastRealLog = row($db, "SELECT status FROM {$px}complaintlogs WHERE complaintid=$complaintId AND is_deleted='No' AND status IN ('Logged','Open','Escalated','Closed','Resolved','Partially Closed') ORDER BY id DESC LIMIT 1");
+        $status = $lastRealLog['status'] ?? 'Logged';
         $followupMethod = e($db, $b['followupMethod']   ?? 'Call');
         $txnId          = e($db, $b['txnId']            ?? '');
         $mobileCalled   = e($db, $b['mobileCalled']     ?? '');
@@ -524,7 +918,9 @@ try {
         if ($newEdc) {
             q($db, "INSERT INTO {$px}vendorescalations (logid,complaintid,escalationlevel,ticketno,closuredate,uid,created,updated,is_deleted)
                 VALUES ($logid,$complaintId,$escLevel,'$vendorTicketNo','$newEdc',$uid,NOW(),NOW(),'No')");
+            q($db, "UPDATE {$px}complaints SET closuredate='$newEdc', updated=NOW() WHERE id=$complaintId");
         }
+        q($db, "DELETE FROM {$px}followup_assignments WHERE complaint_id=$complaintId");
         ok(['complaintId' => $complaintId, 'status' => $status]);
 
     // ── Escalate complaint ────────────────────────────────────────────────────
@@ -556,6 +952,10 @@ try {
         q($db, "INSERT INTO {$px}vendorescalations
             (logid,complaintid,escalationlevel,ticketno,closuredate,uid,uuid,created,updated,is_deleted)
             VALUES ($logid,$complaintId,$escLevel,'$vendorTicketNo','$newEdc',$uid,0,NOW(),NOW(),'No')");
+        if ($newEdc) {
+            q($db, "UPDATE {$px}complaints SET closuredate='$newEdc', updated=NOW() WHERE id=$complaintId");
+        }
+        q($db, "DELETE FROM {$px}followup_assignments WHERE complaint_id=$complaintId");
 
         ok(['complaintId' => $complaintId, 'status' => 'Escalated']);
 
@@ -591,76 +991,643 @@ try {
         q($db, $ins_log);
         $logid = mysqli_insert_id($db);
 
-        if ($closureStatus === 'Partially Closed' && $newEdc) {
-            q($db, "INSERT INTO {$px}vendorescalations
-                (logid,complaintid,escalationlevel,ticketno,closuredate,uid,uuid,created,updated,is_deleted)
-                VALUES ($logid,$complaintId,$escLevel,'$vendorTicketNo','$newEdc',$uid,0,NOW(),NOW(),'No')");
+        if ($newEdc) {
+            $existingEsc = row($db, "SELECT id FROM {$px}vendorescalations WHERE complaintid=$complaintId AND is_deleted='No' ORDER BY id DESC LIMIT 1");
+            if ($existingEsc) {
+                q($db, "UPDATE {$px}vendorescalations SET closuredate='$newEdc', escalationlevel=$escLevel, logid=$logid, updated=NOW() WHERE id=" . (int)$existingEsc['id']);
+            } else {
+                q($db, "INSERT INTO {$px}vendorescalations (logid,complaintid,escalationlevel,ticketno,closuredate,uid,uuid,created,updated,is_deleted) VALUES ($logid,$complaintId,$escLevel,'$vendorTicketNo','$newEdc',$uid,0,NOW(),NOW(),'No')");
+            }
+            q($db, "UPDATE {$px}complaints SET closuredate='$newEdc', updated=NOW() WHERE id=$complaintId");
         }
+        q($db, "DELETE FROM {$px}followup_assignments WHERE complaint_id=$complaintId");
         ok(['complaintId' => $complaintId, 'closureStatus' => $closureStatus]);
 
     // ── Not connected ─────────────────────────────────────────────────────────
     case 'vmm-not-connected':
         if ($METHOD !== 'POST') fail('POST required');
-        $b = $body;
-        $complaintId = (int)($b['complaintId'] ?? 0);
-        $uid = (int)($b['uid'] ?? 1);
+        $b             = $body;
+        $complaintId   = (int)($b['complaintId']    ?? 0);
+        $uid           = (int)($b['uid']            ?? 1);
+        $remarks       = e($db, $b['remarks']       ?? 'Not Connected');
+        $suppressEmail = !empty($b['suppressEmail']);
+        $newEdc        = e($db, $b['newClosureDate'] ?? '');
+        $hoEmail       = e($db, $b['hoEmail']        ?? '');
+        $toOverride    = e($db, $b['toOverride']     ?? '');
+        $ccEmails      = array_filter(array_map('trim', (array)($b['ccEmails'] ?? [])));
+        $ncMobile      = e($db, $b['mobileCalled']   ?? '');
+        $ncTxnId       = e($db, $b['txnId']          ?? '');
+        $ncMethod      = e($db, $b['followupMethod'] ?? 'Call');
         if (!$complaintId) fail('complaintId required');
+
+        // Use delay reason from form if provided, else carry forward from last log
+        $formDelayMain = e($db, $b['delayMain'] ?? '');
+        $formDelaySub  = e($db, $b['delaySub']  ?? '');
+        if ($formDelayMain) {
+            $delayMain = $formDelayMain;
+            $delaySub  = $formDelaySub;
+        } else {
+            // Skip logs with no delay reason (e.g. Reopened by CRM bot) to carry forward the last real delay reason
+            $prevLog   = row($db, "SELECT reasonfordelay, subreasonfordelay FROM {$px}complaintlogs WHERE complaintid=$complaintId AND is_deleted='No' AND reasonfordelay != '' ORDER BY id DESC LIMIT 1");
+            $delayMain = e($db, $prevLog['reasonfordelay']    ?? '');
+            $delaySub  = e($db, $prevLog['subreasonfordelay'] ?? '');
+        }
+
+        // Inherit the last real case status so the status column stays consistent
+        $prevReal = row($db, "SELECT status FROM {$px}complaintlogs WHERE complaintid=$complaintId AND is_deleted='No' AND status IN ('Logged','Open','Escalated','Closed','Resolved','Partially Closed','Reopened') ORDER BY id DESC LIMIT 1");
+        $ncStatus = $prevReal['status'] ?? 'Open';
+
+        // Log NC action — fupdonevia = method used (Call), remarks = outcome
         q($db, "INSERT INTO {$px}complaintlogs
-            (complaintid,status,currentstatus,fupdonevia,remarks,uid,created,updated,is_deleted)
-            VALUES ($complaintId,'Updated',1,'Call','Not Connected',$uid,NOW(),NOW(),'No')");
-        ok();
+            (complaintid,status,currentstatus,fupdonevia,mobileno,txnid,reasonfordelay,subreasonfordelay,remarks,uid,created,updated,is_deleted)
+            VALUES ($complaintId,'$ncStatus',1,'$ncMethod','$ncMobile','$ncTxnId','$delayMain','$delaySub','$remarks',$uid,NOW(),NOW(),'No')");
+        $logid = mysqli_insert_id($db);
+
+        // Update EDC if provided — also update logid so history JOIN links to this NC log
+        if ($newEdc) {
+            $esc = row($db, "SELECT id FROM {$px}vendorescalations WHERE complaintid=$complaintId AND is_deleted='No' ORDER BY id DESC LIMIT 1");
+            if ($esc) {
+                q($db, "UPDATE {$px}vendorescalations SET closuredate='$newEdc', logid=$logid, updated=NOW() WHERE id=" . (int)$esc['id']);
+            } else {
+                q($db, "INSERT INTO {$px}vendorescalations (logid,complaintid,escalationlevel,ticketno,closuredate,uid,uuid,created,updated,is_deleted) VALUES ($logid,$complaintId,1,'','$newEdc',$uid,0,NOW(),NOW(),'No')");
+            }
+            q($db, "UPDATE {$px}complaints SET closuredate='$newEdc', updated=NOW() WHERE id=$complaintId");
+        }
+
+        // Fetch store email, FM email and complaint details for the email
+        $cdet = row($db, "SELECT c.complaintno, c.productname, s.storename, s.storecode, s.storeemail, s.fmemail
+            FROM {$px}complaints c JOIN {$px}complaintstores s ON s.id=c.storerefid
+            WHERE c.id=$complaintId LIMIT 1");
+
+        $emailSent = false;
+        if (!$suppressEmail && $cdet && !empty($cdet['storeemail'])) {
+            // Get app-only token
+            $ch = curl_init("https://login.microsoftonline.com/" . GRAPH_TENANT_ID . "/oauth2/v2.0/token");
+            curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER=>true, CURLOPT_POST=>true,
+                CURLOPT_POSTFIELDS=>http_build_query([
+                    'grant_type'=>'client_credentials','client_id'=>GRAPH_CLIENT_ID,
+                    'client_secret'=>GRAPH_CLIENT_SECRET,'scope'=>'https://graph.microsoft.com/.default',
+                ])]);
+            $tok = json_decode(curl_exec($ch), true)['access_token'] ?? null;
+            curl_close($ch);
+
+            if ($tok) {
+                $toAddr = $toOverride ?: $cdet['storeemail'];
+                $fmAddr = $cdet['fmemail'] ?? '';
+                $subj   = "Follow-up: {$cdet['complaintno']} — {$cdet['productname']} ({$cdet['storename']})";
+                $html   = "<p>Dear Store Manager,</p>"
+                    . "<p>We attempted to follow up on complaint <strong>{$cdet['complaintno']}</strong> "
+                    . "regarding <strong>{$cdet['productname']}</strong> at <strong>{$cdet['storename']} ({$cdet['storecode']})</strong>.</p>"
+                    . "<p>We were unable to reach the store at this time. "
+                    . "Kindly ensure the issue is attended to at the earliest and share the latest status with us.</p>"
+                    . "<p>Regards,<br/>VMM Helpdesk</p>";
+                $mkR = fn($e) => [['emailAddress'=>['address'=>trim($e)]]];
+                $ccList = [];
+                if ($fmAddr) $ccList[] = ['emailAddress'=>['address'=>trim($fmAddr)]];
+                if ($hoEmail) $ccList[] = ['emailAddress'=>['address'=>trim($hoEmail)]];
+                foreach ($ccEmails as $ccAddr) {
+                    if ($ccAddr) $ccList[] = ['emailAddress'=>['address'=>$ccAddr]];
+                }
+                $payload = ['message'=>[
+                    'subject'=>$subj,'body'=>['contentType'=>'HTML','content'=>$html],
+                    'toRecipients'=>$mkR($toAddr),
+                    'ccRecipients'=>$ccList,
+                ],'saveToSentItems'=>true];
+                $mailbox = urlencode(GRAPH_MAILBOX);
+                $ch2 = curl_init("https://graph.microsoft.com/v1.0/users/$mailbox/sendMail");
+                curl_setopt_array($ch2, [CURLOPT_RETURNTRANSFER=>true,CURLOPT_POST=>true,
+                    CURLOPT_POSTFIELDS=>json_encode($payload),
+                    CURLOPT_HTTPHEADER=>["Authorization: Bearer $tok","Content-Type: application/json"]]);
+                curl_exec($ch2);
+                $sendCode = curl_getinfo($ch2, CURLINFO_HTTP_CODE);
+                curl_close($ch2);
+                $emailSent = ($sendCode < 300);
+                if ($emailSent) {
+                    q($db, "UPDATE {$px}complaintlogs SET remarks=CONCAT(remarks, ' · Mail sent to store for complaint status update') WHERE id=$logid");
+                }
+
+                // Log email event to case history
+                $allCcAddrs = array_filter(array_merge([$fmAddr, $hoEmail], $ccEmails));
+                $ccLog = implode(', ', $allCcAddrs);
+                $emailNote = e($db, $emailSent
+                    ? "Not Connected email sent to $toAddr" . ($ccLog ? " (CC: $ccLog)" : '')
+                    : "Not Connected email failed to send");
+                q($db, "INSERT INTO {$px}complaintlogs
+                    (complaintid,status,currentstatus,fupdonevia,remarks,uid,created,updated,is_deleted)
+                    VALUES ($complaintId,'Not Connected',1,'Email Sent','$emailNote',$uid,NOW(),NOW(),'No')");
+            }
+        }
+
+        q($db, "DELETE FROM {$px}followup_assignments WHERE complaint_id=$complaintId");
+        ok(['success' => true, 'emailSent' => $emailSent]);
 
     // ── Update EDC ────────────────────────────────────────────────────────────
     case 'vmm-update-edc':
         if ($METHOD !== 'POST') fail('POST required');
         $b = $body;
         $complaintId = (int)($b['complaintId'] ?? 0);
-        $newEdc = e($db, $b['newClosureDate'] ?? '');
+        $newEdc      = e($db, $b['newClosureDate']  ?? '');
+        $delayMain   = e($db, $b['delayMain']       ?? '');
+        $delaySub    = e($db, $b['delaySub']        ?? '');
+        $remarks     = e($db, $b['remarks']         ?? '');
+        $uid         = (int)($b['uid']              ?? 1);
         if (!$complaintId || !$newEdc) fail('complaintId and newClosureDate required');
-        $esc = row($db, "SELECT id FROM {$px}vendorescalations WHERE complaintid=$complaintId ORDER BY id DESC LIMIT 1");
+
+        // Update EDC on latest escalation record and directly on complaint
+        $esc = row($db, "SELECT id FROM {$px}vendorescalations WHERE complaintid=$complaintId AND is_deleted='No' ORDER BY id DESC LIMIT 1");
         if ($esc) {
             q($db, "UPDATE {$px}vendorescalations SET closuredate='$newEdc' WHERE id=" . (int)$esc['id']);
         }
-        ok();
+        q($db, "UPDATE {$px}complaints SET closuredate='$newEdc', updated=NOW() WHERE id=$complaintId");
+
+        // Log the EDC update to complaint history
+        q($db, "INSERT INTO {$px}complaintlogs
+            (complaintid,status,currentstatus,fupdonevia,reasonfordelay,subreasonfordelay,remarks,uid,created,updated,is_deleted)
+            VALUES ($complaintId,'Updated',1,'EDC Followup','$delayMain','$delaySub','EDC updated to $newEdc" . ($remarks ? " — $remarks" : "") . "',$uid,NOW(),NOW(),'No')");
+
+        q($db, "DELETE FROM {$px}followup_assignments WHERE complaint_id=$complaintId");
+
+        ok(['complaintId' => $complaintId, 'newEdc' => $newEdc]);
+
+    // ── Send email via app-only Graph API (no user token needed) ─────────────
+    case 'vmm-send-email':
+        if ($METHOD !== 'POST') fail('POST required');
+        $b       = $body;
+        $to      = array_filter((array)($b['to']      ?? []));
+        $cc      = array_filter((array)($b['cc']      ?? []));
+        $subject = trim($b['subject'] ?? '');
+        $html    = trim($b['html']    ?? '');
+        if (!$subject || !$html || empty($to)) fail('to, subject and html required');
+
+        // 1. Get app-only token
+        $ch = curl_init("https://login.microsoftonline.com/" . GRAPH_TENANT_ID . "/oauth2/v2.0/token");
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_POST           => true,
+            CURLOPT_POSTFIELDS     => http_build_query([
+                'grant_type'    => 'client_credentials',
+                'client_id'     => GRAPH_CLIENT_ID,
+                'client_secret' => GRAPH_CLIENT_SECRET,
+                'scope'         => 'https://graph.microsoft.com/.default',
+            ]),
+        ]);
+        $tokenData = json_decode(curl_exec($ch), true);
+        curl_close($ch);
+        $token = $tokenData['access_token'] ?? null;
+        if (!$token) fail('Failed to obtain mail token');
+
+        // 2. Send via Graph API
+        $mkRecip = fn($emails) => array_values(array_map(fn($e) => ['emailAddress' => ['address' => trim($e)]], $emails));
+        $payload = json_encode([
+            'message' => [
+                'subject'       => $subject,
+                'body'          => ['contentType' => 'HTML', 'content' => $html],
+                'toRecipients'  => $mkRecip($to),
+                'ccRecipients'  => $mkRecip($cc),
+            ],
+            'saveToSentItems' => true,
+        ]);
+        $mailbox = urlencode(GRAPH_MAILBOX);
+        $ch2 = curl_init("https://graph.microsoft.com/v1.0/users/$mailbox/sendMail");
+        curl_setopt_array($ch2, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_POST           => true,
+            CURLOPT_POSTFIELDS     => $payload,
+            CURLOPT_HTTPHEADER     => ["Authorization: Bearer $token", "Content-Type: application/json"],
+        ]);
+        $sendBody = curl_exec($ch2);
+        $sendCode = curl_getinfo($ch2, CURLINFO_HTTP_CODE);
+        curl_close($ch2);
+        if ($sendCode >= 300) {
+            $err = json_decode($sendBody, true)['error']['message'] ?? "HTTP $sendCode";
+            fail($err);
+        }
+        ok(['sent' => true]);
 
     // ── Follow-up complaints list ──────────────────────────────────────────────
     case 'vmm-followup-complaints':
         $r = rows($db, "SELECT c.id, c.complaintno, c.productname, c.vendorname, c.created,
-            s.storecode, s.storename, s.fmname,
-            l.status, l.remarks, l.created as last_updated,
-            esc.closuredate as edc, esc.ticketno, esc.escalationlevel
+            COALESCE(esc.closuredate, c.closuredate) as edc,
+            s.storecode, s.storename, s.storeemail, s.storeaddress, s.storecity, s.fmname, s.fmemail, s.empname, s.empmobileno, s.emptalternativeno,
+            s.managername, s.managermobileno, s.asmname, s.asmmobileno, s.fmmobileno as fm_mobile,
+            l.status, l.remarks as last_remark, l.reasonfordelay as last_delay_main,
+            l.subreasonfordelay as last_delay_sub, l.created as last_updated,
+            esc.ticketno, esc.escalationlevel,
+            DATEDIFF(CURDATE(), COALESCE(esc.closuredate, c.closuredate)) as days_overdue,
+            COALESCE(nc_agg.nc_count, 0) as nc_count,
+            fa.assigned_to as assigned_uid
             FROM {$px}complaints c
             JOIN {$px}complaintstores s ON s.id=c.storerefid AND s.is_deleted='No'
-            JOIN (SELECT * FROM {$px}complaintlogs l1 WHERE l1.id=(SELECT MAX(id) FROM {$px}complaintlogs l2 WHERE l2.complaintid=l1.complaintid AND l2.is_deleted='No')) l ON l.complaintid=c.id
-            LEFT JOIN (SELECT * FROM {$px}vendorescalations e1 WHERE e1.id=(SELECT MAX(id) FROM {$px}vendorescalations e2 WHERE e2.complaintid=e1.complaintid AND e2.is_deleted='No')) esc ON esc.complaintid=c.id
-            WHERE c.is_deleted='No' AND l.status NOT IN ('Closed')
-            ORDER BY c.id DESC");
+            JOIN (SELECT complaintid, MAX(id) AS max_id FROM {$px}complaintlogs WHERE is_deleted='No' GROUP BY complaintid) _lmax ON _lmax.complaintid=c.id
+            JOIN {$px}complaintlogs l ON l.id=_lmax.max_id
+            LEFT JOIN (SELECT complaintid, MAX(id) AS max_id FROM {$px}vendorescalations WHERE is_deleted='No' GROUP BY complaintid) _emax ON _emax.complaintid=c.id
+            LEFT JOIN {$px}vendorescalations esc ON esc.id=_emax.max_id
+            LEFT JOIN {$px}followup_assignments fa ON fa.complaint_id=c.id
+            LEFT JOIN (SELECT complaintid, COUNT(*) as nc_count FROM {$px}complaintlogs WHERE fupdonevia='Not Connected' AND is_deleted='No' GROUP BY complaintid) nc_agg ON nc_agg.complaintid=c.id
+            WHERE c.is_deleted='No' AND l.status NOT IN ('Closed','Resolved') AND c.productname != 'Pest Control'
+            AND COALESCE(esc.closuredate, c.closuredate) <= CURDATE()
+            ORDER BY COALESCE(esc.closuredate, c.closuredate) ASC");
         ok(['complaints' => $r]);
+
+    // ── Store-level pending followups (same store, all open) ──────────────────
+    case 'vmm-store-followups':
+        $sfCode = e($db, $GET['storecode'] ?? '');
+        if (!$sfCode) fail('storecode required');
+        $sfRows = rows($db, "SELECT c.id, c.complaintno, c.productname, c.vendorname,
+            l.status as current_status,
+            l.remarks as last_remark,
+            l.reasonfordelay as last_delay_main,
+            l.subreasonfordelay as last_delay_sub,
+            COALESCE(esc.closuredate, c.closuredate) as edc,
+            DATEDIFF(CURDATE(), COALESCE(esc.closuredate, c.closuredate)) as days_overdue,
+            COALESCE(nc_agg.nc_count, 0) as nc_count
+            FROM {$px}complaints c
+            JOIN {$px}complaintstores s ON s.id=c.storerefid AND s.is_deleted='No'
+            JOIN (SELECT complaintid, MAX(id) AS max_id FROM {$px}complaintlogs WHERE is_deleted='No' GROUP BY complaintid) _lmax ON _lmax.complaintid=c.id
+            JOIN {$px}complaintlogs l ON l.id=_lmax.max_id
+            LEFT JOIN (SELECT complaintid, MAX(id) AS max_id FROM {$px}vendorescalations WHERE is_deleted='No' GROUP BY complaintid) _emax ON _emax.complaintid=c.id
+            LEFT JOIN {$px}vendorescalations esc ON esc.id=_emax.max_id
+            LEFT JOIN (SELECT complaintid, COUNT(*) as nc_count FROM {$px}complaintlogs WHERE fupdonevia='Not Connected' AND is_deleted='No' GROUP BY complaintid) nc_agg ON nc_agg.complaintid=c.id
+            WHERE s.storecode='$sfCode' AND c.is_deleted='No' AND l.status NOT IN ('Closed','Resolved') AND c.productname != 'Pest Control'
+            AND COALESCE(esc.closuredate, c.closuredate) <= CURDATE()
+            ORDER BY COALESCE(esc.closuredate, c.closuredate) ASC");
+        ok(['complaints' => $sfRows]);
+
+    // ── Store employees (call queue) ──────────────────────────────────────────
+    case 'vmm-store-employees':
+        $seCode = e($db, $GET['storecode'] ?? '');
+        if (!$seCode) fail('storecode required');
+        $seRows = rows($db, "SELECT id, code, name, mobileno, alternative, designation, status
+            FROM {$px}employees
+            WHERE is_deleted='No' AND mobileno != '' AND mobileno != '0'
+            AND LOWER(email) LIKE LOWER(CONCAT('$seCode.%'))
+            ORDER BY
+              CASE WHEN LOWER(designation) LIKE '%sm%' AND LOWER(designation) NOT LIKE '%asm%' THEN 0
+                   WHEN LOWER(designation) LIKE '%asm%' THEN 1
+                   ELSE 2 END, name");
+        ok(['employees' => $seRows]);
+
+    // ── Follow-up users list (for assignment dropdown) ────────────────────────
+    case 'vmm-followup-users':
+        $fuAll = rows($db, "SELECT * FROM {$px}users
+            WHERE (is_deleted IS NULL OR is_deleted != 'Yes')
+            AND (status IS NULL OR CAST(status AS CHAR) != '0')
+            AND (email LIKE '%@openmind.in' OR email LIKE '%@openmindserviceslimited.in')
+            AND email NOT IN ('inder@openmind.in','amandeep@openmind.in','intern@openmind.in')
+            ORDER BY name");
+        $fuUsers = array_values(array_filter(array_map(function($u) {
+            $nm = trim($u['name'] ?? $u['username'] ?? '');
+            if (!$nm) return null;
+            return ['id' => $u['id'], 'name' => $nm, 'email' => $u['email'] ?? ''];
+        }, $fuAll)));
+        ok(['users' => $fuUsers]);
+
+    // ── Assign follow-up complaints to users ──────────────────────────────────
+    case 'vmm-assign-followup':
+        if ($METHOD !== 'POST') fail('POST required');
+        $asgns = $body['assignments'] ?? [];
+        $asgBy = (int)($body['assigned_by'] ?? 0);
+        // Store-level conflict check: prevent assigning a store already owned by a different agent
+        $cmpToUid = [];
+        foreach ($asgns as $a) {
+            $cid = (int)($a['complaint_id'] ?? 0);
+            $uid = (int)($a['user_id'] ?? 0);
+            if ($cid && $uid) $cmpToUid[$cid] = $uid;
+        }
+        if (!empty($cmpToUid)) {
+            $cmpIdStr = implode(',', array_keys($cmpToUid));
+            $storeRefs = rows($db, "SELECT c.id as cid, c.storerefid, cs.storecode
+                FROM {$px}complaints c
+                JOIN {$px}complaintstores cs ON cs.id=c.storerefid
+                WHERE c.id IN ($cmpIdStr)");
+            $storeToTarget = [];
+            $storeCodes = [];
+            foreach ($storeRefs as $r) {
+                $sid = (int)$r['storerefid'];
+                $storeToTarget[$sid] = $cmpToUid[(int)$r['cid']];
+                $storeCodes[$sid] = $r['storecode'];
+            }
+            if (!empty($storeToTarget)) {
+                $storeRefIds = implode(',', array_keys($storeToTarget));
+                $existing = rows($db, "SELECT DISTINCT c2.storerefid, fa.assigned_to, u.name as agent_name
+                    FROM {$px}complaints c2
+                    JOIN {$px}followup_assignments fa ON fa.complaint_id=c2.id
+                    JOIN {$px}users u ON u.id=fa.assigned_to
+                    JOIN (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn
+                          FROM {$px}complaintlogs WHERE is_deleted='No') llog ON llog.complaintid=c2.id AND llog.rn=1
+                    WHERE c2.storerefid IN ($storeRefIds)
+                      AND c2.is_deleted='No' AND llog.status NOT IN ('Closed','Resolved')");
+                $conflicts = [];
+                foreach ($existing as $e) {
+                    $sid = (int)$e['storerefid'];
+                    if (isset($storeToTarget[$sid]) && (int)$e['assigned_to'] !== $storeToTarget[$sid]) {
+                        $code = $storeCodes[$sid] ?? "Store#$sid";
+                        $conflicts[] = "$code (assigned to {$e['agent_name']})";
+                    }
+                }
+                if (!empty($conflicts)) fail('Store already assigned to another agent: ' . implode(', ', $conflicts));
+            }
+        }
+        $aCount = 0;
+        foreach ($asgns as $a) {
+            $cid = (int)($a['complaint_id'] ?? 0);
+            $uid = (int)($a['user_id'] ?? 0);
+            if (!$cid || !$uid) continue;
+            $db->query("INSERT INTO {$px}followup_assignments (complaint_id, assigned_to, assigned_by)
+                VALUES ($cid, $uid, $asgBy)
+                ON DUPLICATE KEY UPDATE assigned_to=$uid, assigned_by=$asgBy, assigned_at=NOW()");
+            $aCount++;
+        }
+        ok(['assigned' => $aCount]);
+
+    // ── Self-assign: agent picks up next 10 stores ────────────────────────────
+    case 'vmm-self-assign':
+        if ($METHOD !== 'POST') fail('POST required');
+        $saUid = (int)($body['user_id'] ?? 0);
+        if (!$saUid) fail('user_id required');
+
+        // Block if agent still has active assigned cases that are actually due —
+        // must match vmm-my-followups' EDC filter, or this blocks on complaints
+        // the agent can't even see yet in "Assigned to Me".
+        $existing = row($db, "SELECT COUNT(*) as n FROM {$px}followup_assignments fa
+            JOIN {$px}complaints c ON c.id=fa.complaint_id
+            JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}complaintlogs WHERE is_deleted='No') _l WHERE _l.rn=1) l ON l.complaintid=c.id
+            LEFT JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}vendorescalations WHERE is_deleted='No') _e WHERE _e.rn=1) esc ON esc.complaintid=c.id
+            WHERE fa.assigned_to=$saUid AND c.is_deleted='No' AND l.status NOT IN ('Closed','Resolved')
+            AND COALESCE(esc.closuredate, c.closuredate) <= CURDATE()");
+        if (($existing['n'] ?? 0) > 0) fail('complete_existing');
+
+        // Find oldest 10 stores with NO complaints assigned to any agent
+        $saStores = rows($db, "SELECT c.storerefid
+            FROM {$px}complaints c
+            JOIN {$px}complaintstores s ON s.id=c.storerefid AND s.is_deleted='No'
+            JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}complaintlogs WHERE is_deleted='No') _l WHERE _l.rn=1) l ON l.complaintid=c.id
+            LEFT JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}vendorescalations WHERE is_deleted='No') _e WHERE _e.rn=1) esc ON esc.complaintid=c.id
+            WHERE c.is_deleted='No' AND l.status NOT IN ('Closed','Resolved') AND c.productname != 'Pest Control'
+            AND COALESCE(esc.closuredate, c.closuredate) <= CURDATE()
+            AND c.storerefid NOT IN (
+                SELECT DISTINCT c2.storerefid FROM {$px}complaints c2
+                JOIN {$px}followup_assignments fa2 ON fa2.complaint_id=c2.id
+                JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}complaintlogs WHERE is_deleted='No') _l2 WHERE _l2.rn=1) l2 ON l2.complaintid=c2.id
+                WHERE c2.is_deleted='No' AND l2.status NOT IN ('Closed','Resolved')
+            )
+            GROUP BY c.storerefid
+            ORDER BY MIN(COALESCE(esc.closuredate, c.closuredate)) ASC
+            LIMIT 10");
+
+        if (empty($saStores)) { ok(['assigned' => 0, 'stores' => 0]); break; }
+
+        // Serialise concurrent self-assign requests so two agents cannot grab the same stores
+        row($db, "SELECT GET_LOCK('vmm_self_assign', 10) as l");
+
+        $saStoreIds = implode(',', array_map(fn($s) => (int)$s['storerefid'], $saStores));
+
+        // Get all complaint IDs from those stores that are STILL unassigned (re-check inside lock)
+        $saCmps = rows($db, "SELECT c.id FROM {$px}complaints c
+            JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}complaintlogs WHERE is_deleted='No') _l WHERE _l.rn=1) l ON l.complaintid=c.id
+            LEFT JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}vendorescalations WHERE is_deleted='No') _e WHERE _e.rn=1) esc ON esc.complaintid=c.id
+            LEFT JOIN {$px}followup_assignments fa ON fa.complaint_id=c.id
+            WHERE c.storerefid IN ($saStoreIds) AND c.is_deleted='No' AND l.status NOT IN ('Closed','Resolved') AND c.productname != 'Pest Control'
+            AND COALESCE(esc.closuredate, c.closuredate) <= CURDATE()
+            AND fa.complaint_id IS NULL");
+
+        $saCount = 0;
+        foreach ($saCmps as $saCmp) {
+            $scid = (int)$saCmp['id'];
+            // INSERT IGNORE: if another agent grabbed this complaint between the SELECT and now, skip it
+            $db->query("INSERT IGNORE INTO {$px}followup_assignments (complaint_id, assigned_to, assigned_by)
+                VALUES ($scid, $saUid, $saUid)");
+            $saCount++;
+        }
+
+        row($db, "SELECT RELEASE_LOCK('vmm_self_assign') as l");
+        ok(['assigned' => $saCount, 'stores' => count($saStores)]);
+
+    // ── Queue email via SharePoint → Power Automate ───────────────────────────
+    case 'vmm-queue-email':
+        if ($METHOD !== 'POST') fail('POST required');
+        $qNo   = trim($body['complaint_no'] ?? '');
+        $qCC   = trim($body['cc_emails']    ?? '');
+        $qBody = trim($body['email_body']   ?? '');
+        $qType = trim($body['trigger_type'] ?? 'NC'); // NC | Connected | Escalation
+        if (!$qNo) fail('complaint_no required');
+
+        // Get Graph token (same app reg — needs Sites.ReadWrite.All granted)
+        $qCh = curl_init("https://login.microsoftonline.com/" . GRAPH_TENANT_ID . "/oauth2/v2.0/token");
+        curl_setopt_array($qCh, [CURLOPT_RETURNTRANSFER=>true, CURLOPT_POST=>true,
+            CURLOPT_POSTFIELDS=>http_build_query([
+                'grant_type'=>'client_credentials','client_id'=>GRAPH_CLIENT_ID,
+                'client_secret'=>GRAPH_CLIENT_SECRET,'scope'=>'https://graph.microsoft.com/.default',
+            ])]);
+        $qTok = json_decode(curl_exec($qCh), true)['access_token'] ?? null;
+        curl_close($qCh);
+        if (!$qTok) fail('Could not authenticate');
+
+        // Write row to SharePoint list
+        $spEndpoint = 'https://graph.microsoft.com/v1.0/sites/openmindservices.sharepoint.com:/sites/VMMCRMSupport:/lists/Complaint%20Management/items';
+        $spPayload  = json_encode(['fields' => [
+            'Title'       => $qNo,
+            'CCEmail'     => $qCC,
+            'EmailBody'   => $qBody,
+            'EscalatedAt' => date('c'),
+            'TriggerType' => $qType,
+        ]]);
+        $spCh = curl_init($spEndpoint);
+        curl_setopt_array($spCh, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_POST           => true,
+            CURLOPT_POSTFIELDS     => $spPayload,
+            CURLOPT_HTTPHEADER     => ['Authorization: Bearer '.$qTok, 'Content-Type: application/json'],
+        ]);
+        $spRes  = json_decode(curl_exec($spCh), true);
+        $spCode = curl_getinfo($spCh, CURLINFO_HTTP_CODE);
+        curl_close($spCh);
+        if ($spCode < 200 || $spCode >= 300) fail('Failed to queue email');
+        ok(['queued' => true, 'item_id' => $spRes['id'] ?? null]);
+
+    // ── Unassign follow-up complaints ─────────────────────────────────────────
+    case 'vmm-unassign-followup':
+        if ($METHOD !== 'POST') fail('POST required');
+        $uIds = array_filter(array_map('intval', (array)($body['complaint_ids'] ?? [])));
+        if (empty($uIds)) fail('complaint_ids required');
+        $uIdStr = implode(',', $uIds);
+        $tExists2 = row($db, "SELECT COUNT(*) as n FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='{$px}followup_assignments'");
+        if ($tExists2['n'] ?? 0) {
+            $db->query("DELETE FROM {$px}followup_assignments WHERE complaint_id IN ($uIdStr)");
+        }
+        ok(['unassigned' => count($uIds)]);
+
+    // ── My assigned follow-ups ─────────────────────────────────────────────────
+    case 'vmm-my-followups':
+        $mfUid = (int)($GET['user_id'] ?? 0);
+        if (!$mfUid) fail('user_id required');
+        $tExists = row($db, "SELECT COUNT(*) as n FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='{$px}followup_assignments'");
+        if (!($tExists['n'] ?? 0)) { ok(['complaints' => []]); break; }
+        $mfRows = rows($db, "SELECT c.id, c.complaintno, c.productname, c.vendorname, c.created,
+            s.storecode, s.storename, s.storeemail, s.fmname, s.fmemail, s.empname, s.empmobileno, s.emptalternativeno,
+            s.managername, s.managermobileno, s.asmname, s.asmmobileno, s.fmmobileno as fm_mobile,
+            l.status, l.remarks as last_remark, l.reasonfordelay as last_delay_main,
+            l.subreasonfordelay as last_delay_sub, l.created as last_updated,
+            COALESCE(esc.closuredate, c.closuredate) as edc, esc.ticketno, esc.escalationlevel,
+            DATEDIFF(CURDATE(), COALESCE(esc.closuredate, c.closuredate)) as days_overdue,
+            COALESCE(nc_agg.nc_count, 0) as nc_count
+            FROM {$px}complaints c
+            JOIN {$px}complaintstores s ON s.id=c.storerefid AND s.is_deleted='No'
+            JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}complaintlogs WHERE is_deleted='No') _l WHERE _l.rn=1) l ON l.complaintid=c.id
+            LEFT JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}vendorescalations WHERE is_deleted='No') _e WHERE _e.rn=1) esc ON esc.complaintid=c.id
+            JOIN {$px}followup_assignments fa ON fa.complaint_id=c.id AND fa.assigned_to=$mfUid
+            LEFT JOIN (SELECT complaintid, COUNT(*) as nc_count FROM {$px}complaintlogs WHERE fupdonevia='Not Connected' AND is_deleted='No' GROUP BY complaintid) nc_agg ON nc_agg.complaintid=c.id
+            WHERE c.is_deleted='No' AND l.status NOT IN ('Closed','Resolved') AND c.productname != 'Pest Control'
+            AND COALESCE(esc.closuredate, c.closuredate) <= CURDATE()
+            ORDER BY COALESCE(esc.closuredate, c.closuredate) ASC");
+        ok(['complaints' => $mfRows]);
+
+    // ── Bulk Not Connected (all pending complaints at a store in one action) ───
+    case 'vmm-bulk-not-connected':
+        if ($METHOD !== 'POST') fail('POST required');
+        $bnc    = $body;
+        $bncIds = array_values(array_filter(array_map('intval', (array)($bnc['complaintIds'] ?? []))));
+        if (!$bncIds) fail('complaintIds required');
+        $bncRem    = e($db, $bnc['remarks']        ?? 'Call initiated however could not be connected. Hence, we have sent a followup email for status update');
+        $bncUid    = (int)($bnc['uid']             ?? 1);
+        $bncEdc    = e($db, $bnc['newClosureDate']  ?? date('Y-m-d', strtotime('+1 day')));
+        $bncMobile = e($db, $bnc['mobileCalled']    ?? '');
+        $bncTxnId  = e($db, $bnc['txnId']           ?? '');
+
+        // Batch-fetch the last real case status and last delay reason for all complaints
+        $bncIdStr = implode(',', $bncIds);
+        $bncRsRows = rows($db, "SELECT l.complaintid, l.status FROM {$px}complaintlogs l WHERE l.id IN (SELECT MAX(l2.id) FROM {$px}complaintlogs l2 WHERE l2.complaintid IN ($bncIdStr) AND l2.is_deleted='No' AND l2.status IN ('Logged','Open','Escalated','Closed','Resolved','Partially Closed','Reopened') GROUP BY l2.complaintid)");
+        $bncStatusMap = [];
+        foreach ($bncRsRows as $rs) $bncStatusMap[(int)$rs['complaintid']] = $rs['status'];
+
+        // Carry forward each complaint's own delay reason (batch fetch latest log per complaint)
+        $bncDelayRows = rows($db, "SELECT l.complaintid, l.reasonfordelay, l.subreasonfordelay FROM {$px}complaintlogs l WHERE l.id = (SELECT MAX(l2.id) FROM {$px}complaintlogs l2 WHERE l2.complaintid = l.complaintid AND l2.is_deleted='No') AND l.complaintid IN ($bncIdStr)");
+        $bncDelayMap = [];
+        foreach ($bncDelayRows as $dr) $bncDelayMap[(int)$dr['complaintid']] = [$dr['reasonfordelay'], $dr['subreasonfordelay']];
+
+        foreach ($bncIds as $bncId) {
+            $bncStatus = $bncStatusMap[$bncId] ?? 'Open';
+            [$bncMain, $bncSub] = $bncDelayMap[$bncId] ?? ['', ''];
+            $bncMain = e($db, $bncMain); $bncSub = e($db, $bncSub);
+            q($db, "INSERT INTO {$px}complaintlogs
+                (complaintid,status,currentstatus,fupdonevia,mobileno,txnid,reasonfordelay,subreasonfordelay,remarks,uid,created,updated,is_deleted)
+                VALUES ($bncId,'$bncStatus',1,'Call','$bncMobile','$bncTxnId','$bncMain','$bncSub','$bncRem',$bncUid,NOW(),NOW(),'No')");
+            $bncLogId = mysqli_insert_id($db);
+            q($db, "UPDATE {$px}vendorescalations SET closuredate='$bncEdc', logid=$bncLogId, updated=NOW() WHERE complaintid=$bncId AND is_deleted='No' ORDER BY id DESC LIMIT 1");
+            q($db, "UPDATE {$px}complaints SET closuredate='$bncEdc', updated=NOW() WHERE id=$bncId");
+            q($db, "DELETE FROM {$px}followup_assignments WHERE complaint_id=$bncId");
+        }
+
+        // Fetch store email from first complaint
+        $bncFirst = $bncIds[0];
+        $bncStore = row($db, "SELECT c.complaintno, s.storename, s.storecode, s.storeemail, s.fmemail
+            FROM {$px}complaints c JOIN {$px}complaintstores s ON s.id=c.storerefid
+            WHERE c.id=$bncFirst LIMIT 1");
+        $bncEmailSent = false;
+
+        if ($bncStore && !empty($bncStore['storeemail'])) {
+            // Build complaint table rows for email
+            $bncIdList = implode(',', $bncIds);
+            $bncCRows = rows($db, "SELECT c.complaintno, c.productname,
+                c.closuredate as edc, DATEDIFF(CURDATE(), c.closuredate) as days_overdue
+                FROM {$px}complaints c
+                WHERE c.id IN ($bncIdList) ORDER BY c.closuredate ASC");
+
+            $bncTableRows = '';
+            foreach ($bncCRows as $br) {
+                $ov = (int)$br['days_overdue'];
+                $ovText = $ov > 0 ? "$ov days overdue" : 'Due today';
+                $ovColor = $ov > 0 ? '#dc2626' : '#374151';
+                $edcFmt = $br['edc'] ? date('d M Y', strtotime($br['edc'])) : '—';
+                $bncTableRows .= "<tr><td style='padding:6px 10px;border-bottom:1px solid #e2e8f0;font-family:monospace'>" . htmlspecialchars($br['complaintno']) . "</td>"
+                    . "<td style='padding:6px 10px;border-bottom:1px solid #e2e8f0'>" . htmlspecialchars($br['productname']) . "</td>"
+                    . "<td style='padding:6px 10px;border-bottom:1px solid #e2e8f0'>$edcFmt</td>"
+                    . "<td style='padding:6px 10px;border-bottom:1px solid #e2e8f0;color:$ovColor'>$ovText</td></tr>";
+            }
+
+            $bncSN = htmlspecialchars($bncStore['storename']);
+            $bncSC = htmlspecialchars($bncStore['storecode']);
+            $bncCnt = count($bncIds);
+            $bncHtml = "<p>Dear Store Manager,</p>"
+                . "<p>We attempted to follow up with <strong>$bncSN ($bncSC)</strong> but were unable to connect at this time.</p>"
+                . "<p>The following <strong>$bncCnt complaint(s)</strong> require your attention:</p>"
+                . "<table style='border-collapse:collapse;width:100%;font-size:13px'>"
+                . "<thead><tr style='background:#f1f5f9'>"
+                . "<th style='padding:7px 10px;text-align:left;font-size:11px;text-transform:uppercase;letter-spacing:.04em'>Complaint No</th>"
+                . "<th style='padding:7px 10px;text-align:left;font-size:11px;text-transform:uppercase;letter-spacing:.04em'>Product</th>"
+                . "<th style='padding:7px 10px;text-align:left;font-size:11px;text-transform:uppercase;letter-spacing:.04em'>EDC</th>"
+                . "<th style='padding:7px 10px;text-align:left;font-size:11px;text-transform:uppercase;letter-spacing:.04em'>Status</th>"
+                . "</tr></thead><tbody>$bncTableRows</tbody></table>"
+                . "<p style='margin-top:16px'>Kindly ensure these issues are attended to at the earliest and share the latest status with us.</p>"
+                . "<p>Regards,<br/>VMM Helpdesk</p>";
+            $bncSubj = "Follow-up Required: $bncCnt Open Complaint(s) at $bncSN ($bncSC)";
+
+            // Get Graph token
+            $bncCh = curl_init("https://login.microsoftonline.com/" . GRAPH_TENANT_ID . "/oauth2/v2.0/token");
+            curl_setopt_array($bncCh, [CURLOPT_RETURNTRANSFER=>true, CURLOPT_POST=>true,
+                CURLOPT_POSTFIELDS=>http_build_query(['grant_type'=>'client_credentials','client_id'=>GRAPH_CLIENT_ID,
+                    'client_secret'=>GRAPH_CLIENT_SECRET,'scope'=>'https://graph.microsoft.com/.default'])]);
+            $bncTok = json_decode(curl_exec($bncCh), true)['access_token'] ?? null;
+            curl_close($bncCh);
+
+            if ($bncTok) {
+                $bncMkR = fn($e) => [['emailAddress'=>['address'=>trim($e)]]];
+                $bncTo = $bncStore['storeemail'];
+                $bncCC = $bncStore['fmemail'] ?? '';
+                $bncPayload = ['message'=>['subject'=>$bncSubj,'body'=>['contentType'=>'HTML','content'=>$bncHtml],
+                    'toRecipients'=>$bncMkR($bncTo),'ccRecipients'=>$bncCC ? $bncMkR($bncCC) : []],'saveToSentItems'=>true];
+                $bncCh2 = curl_init("https://graph.microsoft.com/v1.0/users/" . urlencode(GRAPH_MAILBOX) . "/sendMail");
+                curl_setopt_array($bncCh2, [CURLOPT_RETURNTRANSFER=>true,CURLOPT_POST=>true,
+                    CURLOPT_POSTFIELDS=>json_encode($bncPayload),
+                    CURLOPT_HTTPHEADER=>["Authorization: Bearer $bncTok","Content-Type: application/json"]]);
+                curl_exec($bncCh2);
+                $bncEmailSent = (curl_getinfo($bncCh2, CURLINFO_HTTP_CODE) < 300);
+                curl_close($bncCh2);
+
+                // Email sent — do NOT insert extra complaintlogs entries; latest log must remain the NC log
+            }
+        }
+        ok(['success'=>true,'logged'=>count($bncIds),'emailSent'=>$bncEmailSent]);
 
     // ── Search complaints ─────────────────────────────────────────────────────
     case 'vmm-search-complaints':
-        $q_text   = e($db, $GET['q']       ?? '');
-        $from     = e($db, $GET['from']    ?? '');
-        $to       = e($db, $GET['to']      ?? '');
-        $status   = e($db, $GET['status']  ?? '');
-        $edc      = e($db, $GET['edc']     ?? '');
+        $q_text   = e($db, $GET['q']        ?? '');
+        $from     = e($db, $GET['fromDate'] ?? $GET['from'] ?? '');
+        $to       = e($db, $GET['toDate']   ?? $GET['to']   ?? '');
+        $status   = e($db, $GET['status']   ?? '');
+        $edcFrom  = e($db, $GET['edcFrom']  ?? '');
+        $edcTo    = e($db, $GET['edcTo']    ?? '');
+        $vendor   = e($db, $GET['vendor']   ?? '');
+        $fm       = e($db, $GET['fm']       ?? '');
+        $type     = e($db, $GET['type']     ?? '');
+        $lim      = max(1, min(500, (int)($GET['limit']  ?? 50)));
+        $off      = max(0, (int)($GET['offset'] ?? 0));
         $where = "c.is_deleted='No'";
-        if ($q_text) $where .= " AND (c.complaintno LIKE '%$q_text%' OR s.storecode LIKE '%$q_text%' OR s.storename LIKE '%$q_text%' OR c.productname LIKE '%$q_text%' OR esc.ticketno LIKE '%$q_text%')";
-        if ($from)   $where .= " AND c.created >= '$from 00:00:00'";
-        if ($to)     $where .= " AND c.created <= '$to 23:59:59'";
-        if ($status) $where .= " AND l.status='$status'";
-        if ($edc)    $where .= " AND esc.closuredate <= '$edc 23:59:59'";
-        $r = rows($db, "SELECT c.id, c.complaintno, c.productname, c.vendorname, c.created,
-            s.storecode, s.storename, s.fmname,
-            l.status, l.remarks,
-            esc.closuredate as edc, esc.ticketno,
-            DATEDIFF(NOW(), c.created) as aging
-            FROM {$px}complaints c
+        if ($q_text) $where .= " AND (c.complaintno LIKE '%$q_text%' OR s.storecode LIKE '%$q_text%' OR s.storename LIKE '%$q_text%' OR c.productname LIKE '%$q_text%' OR esc.ticketno LIKE '%$q_text%' OR s.fmname LIKE '%$q_text%')";
+        if ($from)    $where .= " AND c.created >= '$from 00:00:00'";
+        if ($to)      $where .= " AND c.created <= '$to 23:59:59'";
+        if ($edcFrom) $where .= " AND c.closuredate >= '$edcFrom'";
+        if ($edcTo)   $where .= " AND c.closuredate <= '$edcTo'";
+        if ($vendor)  $where .= " AND c.vendorname LIKE '%$vendor%'";
+        if ($fm)      $where .= " AND s.fmname LIKE '%$fm%'";
+        if ($type)    $where .= " AND c.typeofcomplaint='$type'";
+        $realStatuses = "'Logged','Open','Escalated','Closed','Resolved','Partially Closed'";
+        if ($status === 'Pending')  $where .= " AND l.status NOT IN ('Closed','Resolved')";
+        elseif ($status === 'Resolved') $where .= " AND l.status IN ('Closed','Resolved')";
+        elseif ($status) $where .= " AND l.status='$status'";
+        $baseQ = "FROM {$px}complaints c
             JOIN {$px}complaintstores s ON s.id=c.storerefid AND s.is_deleted='No'
-            JOIN (SELECT * FROM {$px}complaintlogs l1 WHERE l1.id=(SELECT MAX(id) FROM {$px}complaintlogs l2 WHERE l2.complaintid=l1.complaintid AND l2.is_deleted='No')) l ON l.complaintid=c.id
-            LEFT JOIN (SELECT * FROM {$px}vendorescalations e1 WHERE e1.id=(SELECT MAX(id) FROM {$px}vendorescalations e2 WHERE e2.complaintid=e1.complaintid AND e2.is_deleted='No')) esc ON esc.complaintid=c.id
-            WHERE $where ORDER BY c.id DESC LIMIT 500");
-        ok(['complaints' => $r]);
+            JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}complaintlogs WHERE is_deleted='No' AND status IN ($realStatuses)) _l WHERE _l.rn=1) l ON l.complaintid=c.id
+            LEFT JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}vendorescalations WHERE is_deleted='No') _e WHERE _e.rn=1) esc ON esc.complaintid=c.id
+            WHERE $where";
+        $cnt = row($db, "SELECT COUNT(*) as total $baseQ");
+        $r = rows($db, "SELECT c.id, c.complaintno, c.productname, c.vendorname, c.typeofcomplaint, c.created,
+            s.storecode, s.storename, s.fmname, s.fmmobileno, s.storecity as city, s.statename as state,
+            l.status as current_status, l.remarks,
+            c.closuredate as edc, esc.ticketno as vendor_ticketno,
+            DATEDIFF(NOW(), c.created) as aging
+            $baseQ ORDER BY c.id DESC LIMIT $lim OFFSET $off");
+        ok(['complaints' => $r, 'total' => (int)($cnt['total'] ?? 0)]);
 
     // ── Complaint detail (full) ────────────────────────────────────────────────
     case 'vmm-complaint-detail':
@@ -670,7 +1637,7 @@ try {
             s.empname, s.empmobileno, s.managername, s.managermobileno, s.storeaddress, s.storecity, s.fmcity,
             s.asmname, s.asmmobileno, s.statename
             FROM {$px}complaints c JOIN {$px}complaintstores s ON s.id=c.storerefid
-            WHERE c.is_deleted='No' AND (c.complaintno='$no' OR c.id='$no') LIMIT 1");
+            WHERE c.is_deleted='No' AND (c.complaintno='$no' OR c.id='$no') ORDER BY c.id DESC LIMIT 1");
         if (!$c) fail('Not found', 404);
         $logs = rows($db, "SELECT l.*, u.name as agentname, esc.ticketno, esc.escalationlevel, esc.closuredate
             FROM {$px}complaintlogs l
@@ -686,7 +1653,7 @@ try {
         $r = rows($db, "SELECT c.id, c.complaintno, c.productname, c.vendorname, c.created, l.status
             FROM {$px}complaints c
             JOIN {$px}complaintstores s ON s.id=c.storerefid AND s.storecode='$code' AND s.is_deleted='No'
-            JOIN (SELECT * FROM {$px}complaintlogs l1 WHERE l1.id=(SELECT MAX(id) FROM {$px}complaintlogs l2 WHERE l2.complaintid=l1.complaintid AND l2.is_deleted='No')) l ON l.complaintid=c.id
+            JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}complaintlogs WHERE is_deleted='No') _l WHERE _l.rn=1) l ON l.complaintid=c.id
             WHERE c.is_deleted='No' AND l.status NOT IN ('Closed')
             ORDER BY c.id DESC LIMIT 10");
         ok(['complaints' => $r]);
@@ -695,43 +1662,312 @@ try {
     case 'vmm-dashboard-stats':
         $from = e($db, $GET['from'] ?? date('Y-m-01'));
         $to   = e($db, $GET['to']   ?? date('Y-m-d'));
-        $logged   = row($db, "SELECT COUNT(*) as cnt FROM {$px}complaints c WHERE c.is_deleted='No' AND DATE(c.created) BETWEEN '$from' AND '$to'");
-        $open     = row($db, "SELECT COUNT(*) as cnt FROM {$px}complaints c JOIN (SELECT * FROM {$px}complaintlogs l1 WHERE l1.id=(SELECT MAX(id) FROM {$px}complaintlogs l2 WHERE l2.complaintid=l1.complaintid AND l2.is_deleted='No')) l ON l.complaintid=c.id WHERE c.is_deleted='No' AND l.status NOT IN ('Closed')");
-        $closed   = row($db, "SELECT COUNT(*) as cnt FROM {$px}complaints c JOIN (SELECT * FROM {$px}complaintlogs l1 WHERE l1.id=(SELECT MAX(id) FROM {$px}complaintlogs l2 WHERE l2.complaintid=l1.complaintid AND l2.is_deleted='No')) l ON l.complaintid=c.id WHERE c.is_deleted='No' AND l.status='Closed' AND DATE(l.created) BETWEEN '$from' AND '$to'");
-        $escalated = row($db, "SELECT COUNT(*) as cnt FROM {$px}complaints c JOIN (SELECT * FROM {$px}complaintlogs l1 WHERE l1.id=(SELECT MAX(id) FROM {$px}complaintlogs l2 WHERE l2.complaintid=l1.complaintid AND l2.is_deleted='No')) l ON l.complaintid=c.id WHERE c.is_deleted='No' AND l.status='Escalated'");
+
+        // ── Summary stats ──
+        $dsLogged    = row($db, "SELECT COUNT(*) as cnt FROM {$px}complaints c WHERE c.is_deleted='No' AND DATE(c.created) BETWEEN '$from' AND '$to'");
+        $dsClosed    = row($db, "SELECT COUNT(*) as cnt FROM {$px}complaintlogs l WHERE l.is_deleted='No' AND l.status IN ('Closed','Resolved','Partially Closed') AND DATE(l.created) BETWEEN '$from' AND '$to' AND l.id = (SELECT MAX(id) FROM {$px}complaintlogs WHERE complaintid=l.complaintid AND is_deleted='No')");
+        $dsEscalated = row($db, "SELECT COUNT(*) as cnt FROM {$px}complaintlogs l WHERE l.is_deleted='No' AND l.status='Escalated' AND DATE(l.created) BETWEEN '$from' AND '$to'");
+        $dsEdcs      = row($db, "SELECT COUNT(*) as cnt FROM {$px}complaints c JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}complaintlogs WHERE is_deleted='No') _l WHERE _l.rn=1) l ON l.complaintid=c.id WHERE c.is_deleted='No' AND l.status NOT IN ('Closed','Resolved','Partially Closed') AND c.closuredate IS NOT NULL AND c.closuredate < CURDATE()");
+
+        // ── Agent productivity ──
+        $pLogged    = rows($db, "SELECT u.name as agent_name, u.id as uid, COUNT(*) as cnt FROM {$px}complaints c JOIN {$px}users u ON u.id=c.uid WHERE c.is_deleted='No' AND u.is_deleted='No' GROUP BY u.id,u.name");
+        $pOpen      = rows($db, "SELECT u.name as agent_name, u.id as uid, COUNT(*) as cnt FROM {$px}complaints c JOIN {$px}users u ON u.id=c.uid JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}complaintlogs WHERE is_deleted='No') _l WHERE _l.rn=1) l ON l.complaintid=c.id WHERE c.is_deleted='No' AND u.is_deleted='No' AND l.status NOT IN ('Closed','Resolved','Partially Closed') GROUP BY u.id,u.name");
+        $pEscalated = rows($db, "SELECT u.name as agent_name, u.id as uid, COUNT(*) as cnt FROM {$px}complaintlogs l JOIN {$px}users u ON u.id=l.uid WHERE l.is_deleted='No' AND l.status='Escalated' AND DATE(l.created) BETWEEN '$from' AND '$to' GROUP BY u.id,u.name");
+        $pClosed    = rows($db, "SELECT u.name as agent_name, u.id as uid, COUNT(*) as cnt FROM {$px}complaintlogs l JOIN {$px}users u ON u.id=l.uid WHERE l.is_deleted='No' AND l.status IN ('Closed','Resolved','Partially Closed') AND DATE(l.created) BETWEEN '$from' AND '$to' GROUP BY u.id,u.name");
+        $pEdc       = rows($db, "SELECT u.name as agent_name, u.id as uid, COUNT(*) as cnt FROM {$px}complaintlogs l JOIN {$px}users u ON u.id=l.uid WHERE l.is_deleted='No' AND l.fupdonevia='EDC Followup' AND DATE(l.created) BETWEEN '$from' AND '$to' GROUP BY u.id,u.name");
+
+        $mL=[]; foreach($pLogged    as $r) $mL[$r['uid']]=['n'=>$r['agent_name'],'v'=>(int)$r['cnt']];
+        $mO=[]; foreach($pOpen      as $r) $mO[$r['uid']]=(int)$r['cnt'];
+        $mE=[]; foreach($pEscalated as $r) $mE[$r['uid']]=(int)$r['cnt'];
+        $mC=[]; foreach($pClosed    as $r) $mC[$r['uid']]=(int)$r['cnt'];
+        $mD=[]; foreach($pEdc       as $r) $mD[$r['uid']]=(int)$r['cnt'];
+
+        $uids=array_unique(array_merge(array_keys($mL),array_keys($mE),array_keys($mC),array_keys($mD)));
+        $names=[]; foreach($pLogged as $r) $names[$r['uid']]=$r['agent_name']; foreach($pEscalated as $r) $names[$r['uid']]=$r['agent_name']; foreach($pClosed as $r) $names[$r['uid']]=$r['agent_name']; foreach($pEdc as $r) $names[$r['uid']]=$r['agent_name'];
+
+        $prod=[];
+        foreach($uids as $uid){
+            $prod[]=['agent_name'=>$names[$uid]??('Agent #'.$uid),'logged'=>$mL[$uid]['v']??0,'escalated'=>$mE[$uid]??0,'closed'=>$mC[$uid]??0,'update_edc'=>$mD[$uid]??0,'open'=>$mO[$uid]??0];
+        }
+        usort($prod,function($a,$b){ return ($b['escalated']+$b['closed']+$b['update_edc'])-($a['escalated']+$a['closed']+$a['update_edc']); });
+
         ok([
-            'logged'    => (int)$logged['cnt'],
-            'open'      => (int)$open['cnt'],
-            'closed'    => (int)$closed['cnt'],
-            'escalated' => (int)$escalated['cnt'],
+            'stats'       => ['totalLogged'=>(int)$dsLogged['cnt'],'escalated'=>(int)$dsEscalated['cnt'],'closed'=>(int)$dsClosed['cnt'],'edcsPending'=>(int)$dsEdcs['cnt']],
+            'productivity'=> $prod,
         ]);
 
     // ── User role ─────────────────────────────────────────────────────────────
     case 'vmm-user-role':
         $email = e($db, $GET['email'] ?? '');
         if (!$email) fail('email required');
-        $u = row($db, "SELECT id, name, email, role FROM {$px}users WHERE email='$email' AND is_deleted='No' AND status='1' LIMIT 1");
+        $u = row($db, "SELECT * FROM {$px}users WHERE email='$email' LIMIT 1");
         if (!$u) fail('User not found', 404);
-        ok(['user' => $u, 'role' => $u['role']]);
+        if (($u['is_deleted'] ?? 'No') === 'Yes') fail('User not found', 404);
+        if (isset($u['status']) && (string)$u['status'] === '0') fail('User not found', 404);
+        $urole = $u['role'] ?? $u['user_type'] ?? $u['type'] ?? 'agent';
+        ok(['found' => true, 'user' => ['id' => $u['id'], 'name' => $u['name'] ?? $u['username'] ?? $email, 'email' => $u['email'] ?? $email, 'role' => $urole, 'type' => $urole], 'role' => $urole]);
 
     // ── SparkTG inbound ───────────────────────────────────────────────────────
     case 'vmm-sparktg-inbound':
         $mobile = e($db, $GET['mobile'] ?? '');
         if (!$mobile) fail('mobile required');
         $emp = row($db, "SELECT id, code, name, mobileno, email, designation FROM {$px}employees WHERE mobileno='$mobile' AND is_deleted='No' AND status='1' LIMIT 1");
-        $store = null;
+        $ibStore = null; $ibOpen = []; $ibHist = [];
         if ($emp) {
-            $store = row($db, "SELECT s.id, s.code, s.name FROM {$px}stores s
+            $ibStore = row($db, "SELECT s.id, s.code AS storeCode, s.name AS storeName,
+                s.managername AS smName, s.managermobileno AS managerName
+                FROM {$px}stores s
                 JOIN {$px}complaintstores cs ON cs.storeid=s.id AND cs.empid={$emp['id']}
                 WHERE s.is_deleted='No' ORDER BY cs.id DESC LIMIT 1");
+            if ($ibStore) {
+                $ibSC = e($db, $ibStore['storeCode']);
+                $ibOpen = rows($db, "SELECT c.id, c.complaintno, c.productname, l.status as currentStatus
+                    FROM {$px}complaints c
+                    JOIN {$px}complaintstores s ON s.id=c.storerefid
+                    JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}complaintlogs WHERE is_deleted='No') _l WHERE _l.rn=1) l ON l.complaintid=c.id
+                    WHERE s.storecode='$ibSC' AND c.is_deleted='No' AND l.status NOT IN ('Closed')
+                    ORDER BY c.id DESC LIMIT 15");
+                $ibHist = rows($db, "SELECT c.id, c.complaintno, c.productname, l.status as currentStatus, l.created as closedAt
+                    FROM {$px}complaints c
+                    JOIN {$px}complaintstores s ON s.id=c.storerefid
+                    JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}complaintlogs WHERE is_deleted='No') _l WHERE _l.rn=1) l ON l.complaintid=c.id
+                    WHERE s.storecode='$ibSC' AND c.is_deleted='No' AND l.status IN ('Closed')
+                    AND c.created >= DATE_SUB(NOW(), INTERVAL 90 DAY)
+                    ORDER BY c.id DESC LIMIT 10");
+            }
         }
-        ok(['employee' => $emp, 'store' => $store]);
+        ok(['found' => !!$emp, 'employee' => $emp, 'store' => $ibStore,
+            'openCount' => count($ibOpen), 'complaints' => $ibOpen, 'historical' => $ibHist]);
+
+    // ── List all employees ────────────────────────────────────────────────────
+    case 'vmm-employees-list':
+        $elRows = rows($db, "SELECT id, code, name, mobileno, email, designation, status
+            FROM {$px}employees WHERE is_deleted='No' ORDER BY name");
+        ok(['employees' => $elRows]);
+
+    // ── Update employee ────────────────────────────────────────────────────────
+    case 'vmm-update-employee':
+        if ($METHOD !== 'POST') fail('POST required');
+        $ub   = json_decode(file_get_contents('php://input'), true) ?? [];
+        $uId  = (int)($ub['id'] ?? 0);
+        if (!$uId) fail('id required');
+        $uName  = e($db, trim($ub['name']        ?? ''));
+        $uMob   = e($db, trim($ub['mobile']       ?? ''));
+        $uDesig = e($db, trim($ub['designation']  ?? ''));
+        $uStat  = in_array($ub['status'] ?? '', ['1','0']) ? (int)$ub['status'] : 1;
+        if (!$uName) fail('name required');
+        q($db, "UPDATE {$px}employees SET name='$uName', mobileno='$uMob', designation='$uDesig', status=$uStat WHERE id=$uId AND is_deleted='No'");
+        ok(['updated' => true]);
+
+    // ── Add new employee (from inbound call registration) ─────────────────────
+    case 'vmm-add-employee':
+        $b        = json_decode(file_get_contents('php://input'), true) ?? [];
+        $aeName   = e($db, trim($b['name']        ?? ''));
+        $aeCode   = e($db, strtoupper(trim($b['code']      ?? '')));
+        $aeMobile = e($db, trim($b['mobile']      ?? ''));
+        $aeSCode  = e($db, strtoupper(trim($b['storeCode'] ?? '')));
+        $aeDesig  = e($db, trim($b['designation'] ?? ''));
+        if (!$aeName || !$aeCode || !$aeMobile || !$aeSCode) fail('name, code, mobile and storeCode required');
+        // Reject if mobile already registered
+        $aeMobChk = row($db, "SELECT id, name, code FROM {$px}employees WHERE mobileno='$aeMobile' AND is_deleted='No' LIMIT 1");
+        if ($aeMobChk) fail("Mobile already registered to {$aeMobChk['name']} ({$aeMobChk['code']})");
+        // Reject if employee code already in use
+        $aeCodeChk = row($db, "SELECT id FROM {$px}employees WHERE code='$aeCode' AND is_deleted='No' LIMIT 1");
+        if ($aeCodeChk) fail('Employee code already in use');
+        // Verify store exists
+        $aeStore = row($db, "SELECT id, name FROM {$px}stores WHERE code='$aeSCode' AND is_deleted='No' AND status='1' LIMIT 1");
+        if (!$aeStore) fail('Store not found');
+        $aeEmail = strtolower("$aeSCode.$aeCode@openmind.in");
+        q($db, "INSERT INTO {$px}employees (code, name, mobileno, email, designation, status, is_deleted)
+            VALUES ('$aeCode', '$aeName', '$aeMobile', '$aeEmail', '$aeDesig', '1', 'No')");
+        $aeId = mysqli_insert_id($db);
+        if (!$aeId) fail('Could not register employee');
+        ok([
+            'employee' => ['id' => $aeId, 'code' => $aeCode, 'name' => $aeName, 'mobileno' => $aeMobile, 'designation' => $aeDesig],
+            'store'    => ['storeCode' => $aeSCode, 'storeName' => $aeStore['name']],
+        ]);
+
+    // ── Client data feed (Vishal Wholesale) ──────────────────────────────────
+    case 'vmm-complaints-feed':
+        // Auth — pass header: X-API-Key: <value from dbconfig.php VISHAL_API_KEY>
+        $apiKey = $_SERVER['HTTP_X_API_KEY'] ?? $GET['key'] ?? '';
+        if ($apiKey !== VISHAL_API_KEY) {
+            http_response_code(401);
+            echo json_encode(['success'=>false,'error'=>'Unauthorized']);
+            exit;
+        }
+
+        // Date param — defaults to yesterday
+        $feedDate = e($db, $GET['date'] ?? date('Y-m-d', strtotime('-1 day')));
+
+        $rows = rows($db, "
+            SELECT
+                c.complaintno                                            AS 'Complaint No',
+                DATE_FORMAT(c.created, '%d-%m-%Y %H:%i:%s')             AS 'Complaint Date',
+                cs.empcode                                               AS 'Employee Code',
+                cs.empname                                               AS 'Employee Name',
+                cs.empmobileno                                           AS 'Employee Mobile No',
+                cs.empdesignation                                        AS 'Employee Designation',
+                cs.storecode                                             AS 'Store Code',
+                cs.storename                                             AS 'Store Name',
+                cs.storeregion                                           AS 'Store Region',
+                c.productname                                            AS 'Product Name',
+                c.producttype                                            AS 'Product Type',
+                c.vendorname                                             AS 'Product Vendor',
+                cs.fmname                                                AS 'FM Name',
+                c.natureofproblem                                        AS 'Nature of Problem',
+                first_log.remarks                                        AS 'First Remarks',
+                last_log.remarks                                         AS 'Last Remarks',
+                c.tat                                                    AS 'TAT',
+                GREATEST(0, DATEDIFF(NOW(), c.created) - c.tat)         AS 'Over Due TAT',
+                IFNULL(delay_log.reasonfordelay, '')                     AS 'Last Delay Reason',
+                IFNULL(delay_log.subreasonfordelay, '')                  AS 'Last Sub Reason for Delay',
+                IFNULL(delay_log.reasonfordelay, '')                     AS 'Reason for Delay',
+                last_log.status                                          AS 'Current Status',
+                CASE
+                    WHEN c.closuredate IS NULL AND feed_esc.closuredate IS NULL THEN ''
+                    ELSE DATE_FORMAT(GREATEST(IFNULL(c.closuredate,'1970-01-01'), IFNULL(feed_esc.closuredate,'1970-01-01')), '%d-%m-%Y')
+                END                                                      AS 'EDC',
+                DATE_FORMAT(last_log.created, '%d-%m-%Y %H:%i:%s')      AS 'Last Updated Datetime'
+            FROM {$px}complaints c
+            JOIN {$px}complaintstores cs ON cs.id = c.storerefid AND cs.is_deleted = 'No'
+            JOIN (
+                SELECT l1.complaintid, l1.remarks, l1.status, l1.created
+                FROM {$px}complaintlogs l1
+                WHERE l1.is_deleted = 'No'
+                  AND l1.id = (SELECT MAX(l2.id) FROM {$px}complaintlogs l2 WHERE l2.complaintid = l1.complaintid AND l2.is_deleted = 'No')
+            ) last_log ON last_log.complaintid = c.id
+            JOIN (
+                SELECT l1.complaintid, l1.remarks
+                FROM {$px}complaintlogs l1
+                WHERE l1.is_deleted = 'No'
+                  AND l1.id = (SELECT MIN(l2.id) FROM {$px}complaintlogs l2 WHERE l2.complaintid = l1.complaintid AND l2.is_deleted = 'No')
+            ) first_log ON first_log.complaintid = c.id
+            LEFT JOIN (
+                SELECT l1.complaintid, l1.reasonfordelay, l1.subreasonfordelay
+                FROM {$px}complaintlogs l1
+                WHERE l1.is_deleted = 'No' AND l1.reasonfordelay != ''
+                  AND l1.id = (SELECT MAX(l2.id) FROM {$px}complaintlogs l2 WHERE l2.complaintid = l1.complaintid AND l2.is_deleted = 'No' AND l2.reasonfordelay != '')
+            ) delay_log ON delay_log.complaintid = c.id
+            LEFT JOIN (
+                SELECT e1.complaintid, e1.closuredate
+                FROM {$px}vendorescalations e1
+                WHERE e1.is_deleted = 'No'
+                  AND e1.id = (SELECT MAX(e2.id) FROM {$px}vendorescalations e2 WHERE e2.complaintid = e1.complaintid AND e2.is_deleted = 'No')
+            ) feed_esc ON feed_esc.complaintid = c.id
+            WHERE c.is_deleted = 'No'
+              AND (
+                DATE(c.created) = '$feedDate'
+                OR c.id IN (SELECT complaintid FROM {$px}complaintlogs WHERE is_deleted='No' AND DATE(created) = '$feedDate')
+              )
+            ORDER BY c.created ASC
+        ");
+
+        $fmt = $GET['format'] ?? 'json';
+        if ($fmt === 'csv') {
+            header('Content-Type: text/csv; charset=utf-8');
+            header('Content-Disposition: attachment; filename="vmm-complaints-' . $feedDate . '.csv"');
+            if (!empty($rows)) {
+                echo implode(',', array_map(fn($k) => '"' . $k . '"', array_keys($rows[0]))) . "\n";
+                foreach ($rows as $row_) {
+                    echo implode(',', array_map(fn($v) => '"' . str_replace('"', '""', $v ?? '') . '"', $row_)) . "\n";
+                }
+            }
+            exit;
+        }
+
+        ok(['date' => $feedDate, 'count' => count($rows), 'complaints' => $rows]);
 
     // ── AI polish (passthrough to n8n) ────────────────────────────────────────
     case 'vmm-ai-polish':
         // Keep this in n8n (OpenAI dependency) — return as-is
         $text = $body['text'] ?? '';
         ok(['polished' => $text]);
+
+    // ── Complaint audit (third-party read-only) ───────────────────────────────
+    case 'vmm-complaint-audit':
+        // API key check — set AUDIT_KEY in dbconfig.php to restrict access
+        if (defined('AUDIT_KEY') && constant('AUDIT_KEY') !== '') {
+            $reqKey = $GET['key'] ?? $body['key'] ?? '';
+            if ($reqKey !== constant('AUDIT_KEY')) {
+                http_response_code(401);
+                echo json_encode(['success' => false, 'error' => 'Unauthorized']);
+                exit;
+            }
+        }
+
+        $auNo  = e($db, $GET['no']     ?? $body['no']     ?? '');
+        $auMob = e($db, $GET['mobile'] ?? $body['mobile'] ?? '');
+        if (!$auNo && !$auMob) fail('Provide no (complaint number) or mobile (contact number)');
+
+        // Find complaint IDs
+        if ($auNo) {
+            $auCmps = rows($db, "SELECT c.id FROM {$px}complaints c WHERE c.is_deleted='No' AND (c.complaintno='$auNo') LIMIT 1");
+        } else {
+            // Search by any mobile found in logs for this contact
+            $auCmps = rows($db, "SELECT DISTINCT l.complaintid as id FROM {$px}complaintlogs l
+                JOIN {$px}complaints c ON c.id=l.complaintid AND c.is_deleted='No'
+                WHERE l.is_deleted='No' AND l.mobileno='$auMob' ORDER BY l.complaintid DESC LIMIT 50");
+        }
+
+        if (empty($auCmps)) fail('No complaints found', 404);
+
+        $auResult = [];
+        foreach ($auCmps as $auRow) {
+            $cid = (int)$auRow['id'];
+
+            // Complaint header
+            $auC = row($db, "SELECT
+                c.id, c.complaintno, c.created as logged_at,
+                c.productname as product, c.natureproblem as nature, c.complainttype as type,
+                c.vendorname as vendor, c.location,
+                c.closuredate as original_edc,
+                COALESCE(esc_cur.closuredate, c.closuredate) as current_edc,
+                s.storecode, s.storename, s.storeemail as store_email,
+                s.fmname as fm_name, s.fmmobileno as fm_mobile, s.fmemail as fm_email, s.fmcity as fm_city,
+                s.empname as sm_name, s.empmobileno as sm_mobile,
+                s.managername as asm_name, s.managermobileno as asm_mobile,
+                s.asmname as rm_name, s.asmmobileno as rm_mobile,
+                s.storeaddress as store_address, s.storecity as store_city, s.statename as state,
+                l_cur.status as current_status
+                FROM {$px}complaints c
+                JOIN {$px}complaintstores s ON s.id=c.storerefid
+                LEFT JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}vendorescalations WHERE is_deleted='No') _ecur WHERE _ecur.rn=1) esc_cur ON esc_cur.complaintid=c.id
+                LEFT JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}complaintlogs WHERE is_deleted='No') _lcur WHERE _lcur.rn=1) l_cur ON l_cur.complaintid=c.id
+                WHERE c.id=$cid LIMIT 1");
+
+            if (!$auC) continue;
+
+            // All log entries
+            $auLogs = rows($db, "SELECT
+                l.created as timestamp, l.status, l.fupdonevia as followup_via,
+                l.subject, l.mobileno as mobile_called, l.txnid as txn_id,
+                l.reasonfordelay as delay_reason, l.subreasonfordelay as delay_sub_reason,
+                l.caseclosedby as closed_by_name, l.closureinformdate as closure_inform_date,
+                l.remarks, u.name as updated_by
+                FROM {$px}complaintlogs l
+                LEFT JOIN {$px}users u ON u.id=l.uid
+                WHERE l.is_deleted='No' AND l.complaintid=$cid
+                ORDER BY l.id ASC");
+
+            // All escalations
+            $auEscs = rows($db, "SELECT
+                e.created as timestamp, e.escalationlevel as level,
+                e.ticketno as ticket_no, e.closuredate as edc_set,
+                u.name as updated_by
+                FROM {$px}vendorescalations e
+                LEFT JOIN {$px}users u ON u.id=e.uid
+                WHERE e.is_deleted='No' AND e.complaintid=$cid
+                ORDER BY e.id ASC");
+
+            $auResult[] = [
+                'complaint'   => $auC,
+                'logs'        => $auLogs,
+                'escalations' => $auEscs,
+            ];
+        }
+
+        ok(['count' => count($auResult), 'complaints' => $auResult]);
 
     default:
         fail("Unknown action: $action", 404);

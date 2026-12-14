@@ -104,6 +104,9 @@ const SOURCE_STYLES = {
   'Call':          { icon: '📞', bg: '#dbeafe', color: '#1d4ed8' },
   'Email Reply':   { icon: '📧', bg: '#ede9fe', color: '#6d28d9' },
   'Vendor Update': { icon: '🏭', bg: '#dcfce7', color: '#15803d' },
+  'EDC Followup':  { icon: '📅', bg: '#fef9c3', color: '#854d0e' },
+  'Not Connected': { icon: '📵', bg: '#fee2e2', color: '#991b1b' },
+  'Email Sent':    { icon: '✉️',  bg: '#ede9fe', color: '#5b21b6' },
 };
 
 function Field({ label, value, mono, span2 }) {
@@ -185,7 +188,8 @@ export default function ComplaintDetail() {
     vmm.getComplaintDetail(id)
       .then(res => {
         if (res.success) {
-          const complaint = cleanObj(res.complaint);
+          const raw = cleanObj(res.complaint);
+          const complaint = { ...raw, edc: raw.closuredate || raw.edc || '' };
           setData({
             ...res,
             complaint,
@@ -206,12 +210,15 @@ export default function ComplaintDetail() {
     setLogsRefreshing(true);
     vmm.getComplaintDetail(id)
       .then(res => {
-        if (res.success) setData(prev => ({
-          ...prev,
-          complaint: cleanObj(res.complaint),
-          logs: (res.logs || []).map(l => ({ ...l, status: bufStr(l.status), remarks: bufStr(l.remarks) })),
-          escalations: (res.escalations || []).map(e => ({ ...e, ticketno: bufStr(e.ticketno) })),
-        }));
+        if (res.success) setData(prev => {
+          const raw2 = cleanObj(res.complaint);
+          return {
+            ...prev,
+            complaint: { ...raw2, edc: raw2.closuredate || raw2.edc || '' },
+            logs: (res.logs || []).map(l => ({ ...l, status: bufStr(l.status), remarks: bufStr(l.remarks) })),
+            escalations: (res.escalations || []).map(e => ({ ...e, ticketno: bufStr(e.ticketno) })),
+          };
+        });
       })
       .catch(() => {})
       .finally(() => setLogsRefreshing(false));
@@ -224,7 +231,7 @@ export default function ComplaintDetail() {
       : updAction === 'not-connected' ? 'Not Connected'
       : updAction === 'close'         ? updStatus
       : (data.complaint?.current_status || 'Open');
-    if (!updEdc) { showUpdMsg('Date of closure (EDC) is required', 'err'); return; }
+    if (!updEdc && updAction !== 'note') { showUpdMsg('Date of closure (EDC) is required', 'err'); return; }
     if (updAction === 'escalate' && (escEmailMode === 'reply' || escEmailMode === 'new') && !escBody.trim()) {
       showUpdMsg('Please write the email message before submitting', 'err'); return;
     }
@@ -270,6 +277,15 @@ export default function ComplaintDetail() {
             delaySub:       updDelaySub,
             newClosureDate: updEdc || '',
             closureStatus:  effectiveStatus,
+          });
+        } else if (updAction === 'note') {
+          res = await vmm.updateComplaint({
+            ...basePayload,
+            followupMethod: 'Note',
+            delayMain:      '',
+            delaySub:       '',
+            newClosureDate: '',
+            closureStatus:  '',
           });
         } else if (updAction === 'escalate') {
           const _toEmail = escToEmail.trim();
@@ -318,6 +334,29 @@ export default function ComplaintDetail() {
             closureDate:   updEdc || '',
             closedBy:      updClosedBy || '',
           });
+          // Send closure email after DB save succeeds
+          if (res?.success !== false && !res?.error) {
+            try {
+              const edcDisplay = updEdc
+                ? new Date(updEdc).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
+                : '';
+              await vmm.sendClosureEmail({
+                storeCode:     c.storecode,
+                storeName:     c.storename,
+                storeEmail:    c.storeemail,
+                fmEmail:       c.fmemail,
+                fmName:        c.fmname,
+                productName:   c.productname,
+                complaintno:   c.complaintno,
+                closureStatus: effectiveStatus,
+                closureDate:   edcDisplay,
+                closedBy:      updClosedBy || '',
+                remarks:       updRemarks,
+              });
+            } catch {
+              // Email failure is non-fatal — log entry is already saved
+            }
+          }
         }
       } // end else (not-connected branch)
 
@@ -442,7 +481,7 @@ export default function ComplaintDetail() {
             <Field label="Nature of Problem" value={c.natureofproblem} />
             <Field label="Complaint Type"   value={c.typeofcomplaint} />
             <Field label="TAT"              value={c.tat ? `${c.tat} day${c.tat > 1 ? 's' : ''}` : '—'} />
-            <Field label="Closure Date / SLA" value={fmtDate(c.edc)} />
+            <Field label="EDC" value={fmtDate(c.edc)} />
             {c.vendor_ticketno && <Field label="Vendor Ticket No" value={c.vendor_ticketno} mono />}
             {c.escalationlevel && <Field label="Escalation Level" value={`Level ${c.escalationlevel}`} />}
           </div>
@@ -508,6 +547,9 @@ export default function ComplaintDetail() {
               ...logs.map(l => ({ _type: 'log', ...l })),
               ...dedupedEscs.map(e => ({ _type: 'esc', ...e })),
             ].sort((a, b) => new Date(a.created) - new Date(b.created));
+            const CASE_STATUSES = new Set(['Logged','Open','Escalated','Closed','Resolved','Partially Closed']);
+            // Running status updated inline during map — follow-up rows show the last real case status.
+            let _lastRealStatus = 'Open';
             return (
               <table className="cd-log-table">
                 <thead>
@@ -522,17 +564,22 @@ export default function ComplaintDetail() {
                 <tbody>
                   {timeline.map((row, i) => {
                     if (row._type === 'log') {
-                      const sc = STATUS_COLORS[row.status] || 'blue';
+                      const isRealStatus = CASE_STATUSES.has(row.status);
+                      if (isRealStatus) _lastRealStatus = row.status;
+                      const displayStatus = isRealStatus ? row.status : _lastRealStatus;
+                      const sc = STATUS_COLORS[displayStatus] || 'blue';
                       // Prefer dedicated column, fall back to parsing remarks
                       const src = bufStr(row.fupdonevia) || extractSource(row.remarks);
-                      const ss  = SOURCE_STYLES[src] || null;
+                      const ss  = (src === 'Not Connected' || src === 'Email Sent') ? null : (SOURCE_STYLES[src] || null);
                       const delayMain = bufStr(row.reasonfordelay);
                       const delaySub  = bufStr(row.subreasonfordelay);
                       const logEdc    = bufStr(row.closureinformdate);
+                      // Per-log EDC from vendorescalations JOIN; for EDC Followup parse from remarks
+                      const escEdc    = bufStr(row.closuredate) || (src === 'EDC Followup' ? (() => { const m = (bufStr(row.remarks)||'').match(/EDC updated to (\d{4}-\d{2}-\d{2})/); return m ? m[1] : null; })() : null);
                       const closedBy  = bufStr(row.caseclosedby);
                       // Fall back to remarks-extracted delay only if no dedicated column
                       const delayFallback = !delayMain ? extractDelay(row.remarks) : null;
-                      const byName = bufStr(row.agentname) || bufStr(row.updatedby) || (row.uid ? `UID ${row.uid}` : 'CRM');
+                      const byName = bufStr(row.agentname) || bufStr(row.updated_by) || bufStr(row.updatedby) || (row.uid ? `UID ${row.uid}` : 'CRM');
                       return (
                         <tr key={`log-${row.id || i}`}>
                           <td className="cd-log-date">{fmtDateTime(row.created)}</td>
@@ -560,9 +607,14 @@ export default function ComplaintDetail() {
                                 </span>
                               </div>
                             )}
-                            {logEdc && (
+                            {escEdc && (
                               <div style={{ marginTop:4, fontSize:11, color:'#6d28d9' }}>
-                                📅 EDC — <strong>{fmtDate(logEdc)}</strong>
+                                📅 EDC — <strong>{fmtDate(escEdc)}</strong>
+                              </div>
+                            )}
+                            {logEdc && (
+                              <div style={{ marginTop:4, fontSize:11, color:'#16a34a' }}>
+                                ✓ Closure date — <strong>{fmtDate(logEdc)}</strong>
                               </div>
                             )}
                             {closedBy && (
@@ -571,7 +623,7 @@ export default function ComplaintDetail() {
                               </div>
                             )}
                           </td>
-                          <td><span className={`status-tag status-${sc}`}>{row.status || 'Open'}</span></td>
+                          <td><span className={`status-tag status-${sc}`}>{displayStatus || 'Open'}</span></td>
                           <td className="cd-log-by">{byName}</td>
                         </tr>
                       );
@@ -618,6 +670,7 @@ export default function ComplaintDetail() {
                   { key: 'escalate',      label: '↑ Escalate',      color: '#d97706' },
                   { key: 'not-connected', label: '📵 Not Connected', color: '#7c3aed' },
                   { key: 'close',         label: '✓ Close',         color: '#16a34a' },
+                  { key: 'note',          label: '📝 Add Note Only', color: '#0369a1' },
                 ].map(({ key, label, color }) => (
                   <button key={key}
                     onClick={() => {
@@ -627,7 +680,7 @@ export default function ComplaintDetail() {
                       setEscEmailMode(null); setEscPrevMsg(null);
                       setEscToEmail(''); setEscCc(''); setEscSubject(''); setEscBody('');
                       if (next === 'not-connected') {
-                        const d = new Date(); d.setDate(d.getDate() + 3);
+                        const d = new Date(); d.setDate(d.getDate() + 1);
                         setUpdEdc(d.toISOString().split('T')[0]);
                         setUpdSrc('Call');
                       } else if (next === 'update' || next === 'escalate') {
@@ -711,7 +764,7 @@ export default function ComplaintDetail() {
                       <label className="cd-uf-label">Delay Reason — Main</label>
                       <select className="cd-uf-select" value={updDelayMain} onChange={e => {
                         setUpdDelayMain(e.target.value); setUpdDelaySub('');
-                        if (updAction === 'not-connected') { const d = new Date(); d.setDate(d.getDate() + 3); setUpdEdc(d.toISOString().split('T')[0]); }
+                        if (updAction === 'not-connected') { const d = new Date(); d.setDate(d.getDate() + 1); setUpdEdc(d.toISOString().split('T')[0]); }
                       }}>
                         <option value="">— Select —</option>
                         {Object.keys(DELAY_REASONS).map(k => <option key={k} value={k}>{k}</option>)}
@@ -753,7 +806,7 @@ export default function ComplaintDetail() {
                 {(updAction === 'escalate' || updAction === 'not-connected' || updAction === 'close' || updAction === 'update') && (
                   <div className="cd-uf-field">
                     <label className="cd-uf-label">
-                      {updAction === 'close' && updStatus === 'Closed' ? 'Date of Closure' : updAction === 'not-connected' ? 'New EDC (auto +3d)' : 'New EDC'}
+                      {updAction === 'close' && updStatus === 'Closed' ? 'Date of Closure' : updAction === 'not-connected' ? 'New EDC (auto +1d)' : 'New EDC'}
                       <span style={{ color: '#dc2626' }}> *</span>
                     </label>
                     <input className="cd-uf-input" type="date" value={updEdc} onChange={e => setUpdEdc(e.target.value)} />
@@ -947,7 +1000,7 @@ export default function ComplaintDetail() {
                   className={`cd-uf-submit cd-uf-submit-${updAction === 'escalate' ? 'escalated' : updAction === 'close' ? 'closed' : updAction === 'not-connected' ? 'escalated' : 'open'}`}
                   onClick={() => {
                     if (!updRemarks.trim()) { showUpdMsg('Remarks are required', 'err'); return; }
-                    if (!updEdc) { showUpdMsg('Date of closure (EDC) is required', 'err'); return; }
+                    if (!updEdc && updAction !== 'note') { showUpdMsg('Date of closure (EDC) is required', 'err'); return; }
                     setConfirmPending(true);
                   }}
                   disabled={updating}>

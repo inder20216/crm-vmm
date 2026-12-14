@@ -21,8 +21,10 @@ export default function DialerPanel() {
   const { currentUser } = useAuth();
   const navigate        = useNavigate();
   const iframeRef       = useRef(null);
-  const hasAutoSso      = useRef(false);
-  const pendingOutbound = useRef(false);
+  const hasAutoSso        = useRef(false);
+  const pendingOutbound   = useRef(false);
+  const lastCallDirection = useRef(null);
+  const activeCallId      = useRef(null); // tracks callId across show_dialer → hide_dialer
 
   const [open,       setOpen]       = useState(false);
   const [ready,      setReady]      = useState(false);
@@ -30,6 +32,10 @@ export default function DialerPanel() {
   const [callState,  setCallState]  = useState(null);
   const [callerInfo, setCallerInfo] = useState(null);
   const [lookingUp,  setLookingUp]  = useState(false);
+  const [showReg,    setShowReg]    = useState(false);
+  const [regForm,    setRegForm]    = useState({ name: '', code: '', storeCode: '', designation: '' });
+  const [regLoading, setRegLoading] = useState(false);
+  const [regError,   setRegError]   = useState('');
 
   const sendToWidget = useCallback((event, data = {}) => {
     iframeRef.current?.contentWindow?.postMessage({ event, data }, '*');
@@ -40,6 +46,8 @@ export default function DialerPanel() {
       const msg = ev.data;
       if (!msg || typeof msg !== 'object' || !msg.event) return;
       const { event, data } = msg;
+      // DEBUG — remove after confirming event names
+      console.log('[VMM-DEBUG] SparkTG PostMessage:', event, JSON.stringify(data));
 
       switch (event) {
         case 'ready_for_events':
@@ -57,9 +65,22 @@ export default function DialerPanel() {
         case 'show_dialer': {
           const isOutbound = pendingOutbound.current;
           pendingOutbound.current = false;
+          lastCallDirection.current = isOutbound ? 'outbound' : 'inbound';
           const phone = normalizePhone(data?.caller?.phone || '');
-          setCallState({ phone, callId: data?.callId || null, direction: isOutbound ? 'outbound' : 'inbound', ended: false });
+          const callId = data?.callId || null;
+          const direction = isOutbound ? 'outbound' : 'inbound';
+          activeCallId.current = callId;
+          setCallState({ phone, callId, direction, ended: false });
           setOpen(true);
+          if (isOutbound && callId) window.__vmmOnCallStarted?.(callId, phone);
+          // Log call start for missed-calls tracking (mirrors PSRI's call_log_upsert)
+          if (callId) {
+            vmm.callEvent({
+              event: 'started', callId, phone, direction,
+              agentEmail: currentUser?.email || '',
+              startedAt: new Date().toISOString().replace('T', ' ').slice(0, 19),
+            }).catch(() => {});
+          }
           if (!isOutbound && phone) {
             setCallerInfo(null);
             setLookingUp(true);
@@ -71,8 +92,29 @@ export default function DialerPanel() {
           break;
         }
 
-        case 'hide_dialer':
+        case 'hide_dialer': {
+          const endedCallId = activeCallId.current;
+          activeCallId.current = null;
           setCallState(prev => prev ? { ...prev, ended: true } : null);
+          if (lastCallDirection.current === 'outbound') window.__vmmOnCallEnded?.();
+          // Log call end so PHP can enrich with SparkTG disposition + duration
+          if (endedCallId) {
+            vmm.callEvent({
+              event: 'ended', callId: endedCallId,
+              agentEmail: currentUser?.email || '',
+              endedAt: new Date().toISOString().replace('T', ' ').slice(0, 19),
+            }).catch(() => {});
+          }
+          lastCallDirection.current = null;
+          break;
+        }
+
+        // SparkTG explicit failure events — fire immediately, no duration guessing
+        case 'CallFailed':
+        case 'call_failed':
+        case 'no_answer':
+        case 'missed':
+          if (lastCallDirection.current === 'outbound') window.__vmmOnCallFailed?.();
           break;
 
         default: break;
@@ -97,8 +139,30 @@ export default function DialerPanel() {
     return () => { delete window.__vmmDial; };
   }, [handleDial]);
 
-  const dismissCall = () => { setCallState(null); setCallerInfo(null); };
+  const dismissCall = () => {
+    setCallState(null); setCallerInfo(null);
+    setShowReg(false); setRegForm({ name: '', code: '', storeCode: '', designation: '' }); setRegError('');
+  };
   const openComplaint = (id) => { navigate(`/complaints/${id}`); dismissCall(); };
+
+  const handleRegister = async () => {
+    setRegError('');
+    if (!regForm.name.trim() || !regForm.code.trim() || !regForm.storeCode.trim()) {
+      setRegError('Name, Employee Code and Store Code are required'); return;
+    }
+    setRegLoading(true);
+    try {
+      await vmm.addEmployee({ ...regForm, mobile: callState.phone });
+      setShowReg(false);
+      setLookingUp(true);
+      const res = await vmm.lookupCaller(callState.phone);
+      setCallerInfo(res);
+    } catch (err) {
+      setRegError(err.message || 'Could not register employee');
+    } finally {
+      setRegLoading(false); setLookingUp(false);
+    }
+  };
 
   const statusClass = ready && ssoStatus === 'success' ? 'dp-dot--green'
     : ready ? 'dp-dot--yellow'
@@ -146,10 +210,53 @@ export default function DialerPanel() {
                   ) : (
                     <div className="dp-no-complaints">No open complaints for this store</div>
                   )}
+                  {callerInfo.historical?.length > 0 && (
+                    <div className="dp-open-complaints" style={{ marginTop: 6 }}>
+                      <div className="dp-complaints-label" style={{ color: '#64748b' }}>Recent closed (90d)</div>
+                      <div className="dp-complaints-list">
+                        {callerInfo.historical.map(cmp => (
+                          <button key={cmp.id} className="dp-complaint-row" style={{ opacity: .7 }} onClick={() => openComplaint(cmp.id)}>
+                            <span className="dp-cno">{cmp.complaintno}</span>
+                            <span className="dp-cprod">{cmp.productname}</span>
+                            <span className="dp-cstatus" style={{ color: '#16a34a' }}>Closed</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : callerInfo.error ? (
+                <div className="dp-caller-unknown">Could not look up caller</div>
+              ) : showReg ? (
+                <div className="dp-reg-form">
+                  <div className="dp-reg-title">Register New Employee</div>
+                  <input className="dp-reg-input" placeholder="Employee Name *" value={regForm.name}
+                    onChange={e => setRegForm(f => ({ ...f, name: e.target.value }))} />
+                  <input className="dp-reg-input" placeholder="Employee Code *" value={regForm.code}
+                    onChange={e => setRegForm(f => ({ ...f, code: e.target.value.toUpperCase() }))} />
+                  <input className="dp-reg-input" placeholder="Store Code *" value={regForm.storeCode}
+                    onChange={e => setRegForm(f => ({ ...f, storeCode: e.target.value.toUpperCase() }))} />
+                  <select className="dp-reg-input" value={regForm.designation}
+                    onChange={e => setRegForm(f => ({ ...f, designation: e.target.value }))}>
+                    <option value="">Designation (optional)</option>
+                    <option value="SM">SM</option>
+                    <option value="ASM">ASM</option>
+                    <option value="Staff">Staff</option>
+                    <option value="Security">Security</option>
+                    <option value="Other">Other</option>
+                  </select>
+                  {regError && <div className="dp-reg-error">{regError}</div>}
+                  <div className="dp-reg-actions">
+                    <button className="dp-reg-btn-cancel" onClick={() => { setShowReg(false); setRegError(''); }}>Cancel</button>
+                    <button className="dp-reg-btn-save" onClick={handleRegister} disabled={regLoading}>
+                      {regLoading ? 'Saving…' : 'Register'}
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <div className="dp-caller-unknown">
-                  {callerInfo.error ? 'Could not look up caller' : 'No store found for this number'}
+                  <div>No employee found for this number</div>
+                  <button className="dp-reg-trigger" onClick={() => setShowReg(true)}>+ Register New Employee</button>
                 </div>
               )
             )}

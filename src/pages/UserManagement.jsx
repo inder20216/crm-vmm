@@ -17,17 +17,31 @@ function Badge({ value, colorMap, labelMap }) {
   );
 }
 
-const EMPTY_FORM = { name: '', ms_email: '', type: 'user', status: 'active' };
+const EMPTY_FORM     = { name: '', ms_email: '', type: 'user', status: 'active' };
+const EMPTY_EMP_FORM = { name: '', code: '', mobile: '', storeCode: '', designation: '', status: '1' };
 
 export default function UserManagement() {
   const { currentUser } = useAuth();
+  const [tab,     setTab]     = useState('users');   // 'users' | 'employees'
+
+  // ── CRM Users state ──
   const [users,   setUsers]   = useState([]);
   const [loading, setLoading] = useState(true);
-  const [modal,   setModal]   = useState(null);   // null | 'add' | 'edit'
+  const [modal,   setModal]   = useState(null);
   const [form,    setForm]    = useState(EMPTY_FORM);
   const [saving,  setSaving]  = useState(false);
+  const [confirm, setConfirm] = useState(null);
+
+  // ── Store Employees state ──
+  const [emps,       setEmps]       = useState([]);
+  const [empsLoading,setEmpsLoading]= useState(false);
+  const [empModal,   setEmpModal]   = useState(null);  // null | 'add' | 'edit'
+  const [empForm,    setEmpForm]    = useState(EMPTY_EMP_FORM);
+  const [empSaving,  setEmpSaving]  = useState(false);
+  const [empError,   setEmpError]   = useState('');
+  const [empConfirm, setEmpConfirm] = useState(null);
+
   const [toast,   setToast]   = useState('');
-  const [confirm, setConfirm] = useState(null);  // { userId, action }
 
   const showToast = (msg, type = 'ok') => {
     setToast({ msg, type });
@@ -42,7 +56,60 @@ export default function UserManagement() {
       .finally(() => setLoading(false));
   };
 
+  const loadEmps = () => {
+    setEmpsLoading(true);
+    vmm.listEmployees()
+      .then(r => setEmps(r.employees || []))
+      .catch(() => showToast('Failed to load employees', 'err'))
+      .finally(() => setEmpsLoading(false));
+  };
+
   useEffect(() => { load(); }, []);
+  useEffect(() => { if (tab === 'employees') loadEmps(); }, [tab]);
+
+  const openAddEmp = () => { setEmpForm(EMPTY_EMP_FORM); setEmpError(''); setEmpModal('add'); };
+  const openEditEmp = (e) => {
+    setEmpForm({ id: e.id, name: e.name, code: e.code, mobile: e.mobileno, storeCode: '', designation: e.designation || '', status: e.status });
+    setEmpError(''); setEmpModal('edit');
+  };
+  const closeEmpModal = () => { setEmpModal(null); setEmpForm(EMPTY_EMP_FORM); setEmpError(''); };
+
+  const handleSaveEmp = async () => {
+    setEmpError('');
+    if (empModal === 'add') {
+      if (!empForm.name.trim() || !empForm.code.trim() || !empForm.mobile.trim() || !empForm.storeCode.trim()) {
+        setEmpError('Name, Employee Code, Mobile and Store Code are required'); return;
+      }
+    } else {
+      if (!empForm.name.trim()) { setEmpError('Name is required'); return; }
+    }
+    setEmpSaving(true);
+    try {
+      if (empModal === 'add') {
+        await vmm.addEmployee({ name: empForm.name.trim(), code: empForm.code.trim().toUpperCase(), mobile: empForm.mobile.trim(), storeCode: empForm.storeCode.trim().toUpperCase(), designation: empForm.designation });
+        showToast('Employee registered');
+      } else {
+        await vmm.updateEmployee({ id: empForm.id, name: empForm.name.trim(), mobile: empForm.mobile.trim(), designation: empForm.designation, status: empForm.status });
+        showToast('Employee updated');
+      }
+      closeEmpModal();
+      loadEmps();
+    } catch (err) {
+      setEmpError(err.message || 'Save failed');
+    } finally {
+      setEmpSaving(false);
+    }
+  };
+
+  const handleToggleEmp = async (emp) => {
+    const next = emp.status === '1' ? '0' : '1';
+    try {
+      await vmm.updateEmployee({ id: emp.id, name: emp.name, mobile: emp.mobileno, designation: emp.designation || '', status: next });
+      showToast(next === '0' ? 'Employee deactivated' : 'Employee activated');
+      loadEmps();
+    } catch { showToast('Failed to update status', 'err'); }
+    setEmpConfirm(null);
+  };
 
   const openAdd = () => { setForm(EMPTY_FORM); setModal('add'); };
   const openEdit = (u) => {
@@ -144,14 +211,73 @@ export default function UserManagement() {
       <div style={s.header}>
         <div>
           <h1 style={s.title}>User Management</h1>
-          <div style={s.sub}>Manage CRM access — Admin sees all, Agent sees Inbox &amp; Search only</div>
+          <div style={s.sub}>
+            {tab === 'users' ? 'CRM Users — agents and admins who log into the CRM' : 'Store Employees — staff who call in to report complaints'}
+          </div>
         </div>
-        <button style={s.addBtn} onClick={openAdd}>+ Add User</button>
+        {tab === 'users'
+          ? <button style={s.addBtn} onClick={openAdd}>+ Add User</button>
+          : <button style={s.addBtn} onClick={openAddEmp}>+ Add Employee</button>
+        }
+      </div>
+
+      {/* Tabs */}
+      <div style={{ display: 'flex', gap: 4, marginBottom: 16 }}>
+        {[['users', 'CRM Users'], ['employees', 'Store Employees']].map(([k, l]) => (
+          <button key={k} onClick={() => setTab(k)} style={{
+            padding: '7px 18px', borderRadius: 8, border: '1px solid',
+            borderColor: tab === k ? '#7c3aed' : '#e2e8f0',
+            background: tab === k ? '#7c3aed' : '#fff',
+            color: tab === k ? '#fff' : '#64748b',
+            fontWeight: 600, fontSize: 13, cursor: 'pointer',
+          }}>{l}</button>
+        ))}
       </div>
 
       {/* Table */}
       <div style={s.card}>
-        {loading ? (
+        {tab === 'employees' ? (
+          empsLoading ? (
+            <div style={{ padding: 32, textAlign: 'center', color: '#94a3b8', fontSize: 13 }}>Loading employees…</div>
+          ) : emps.length === 0 ? (
+            <div style={{ padding: 32, textAlign: 'center', color: '#94a3b8', fontSize: 13 }}>No employees found.</div>
+          ) : (
+            <table style={s.table}>
+              <thead>
+                <tr>
+                  <th style={s.th}>Code</th>
+                  <th style={s.th}>Name</th>
+                  <th style={s.th}>Mobile</th>
+                  <th style={s.th}>Designation</th>
+                  <th style={s.th}>Status</th>
+                  <th style={s.th}>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {emps.map(e => (
+                  <tr key={e.id} style={{ opacity: e.status === '0' ? .5 : 1 }}>
+                    <td style={{ ...s.td, fontFamily: 'monospace', fontSize: 12 }}>{e.code}</td>
+                    <td style={{ ...s.td, ...s.nameCell }}>{e.name}</td>
+                    <td style={{ ...s.td, ...s.emailCell }}>{e.mobileno}</td>
+                    <td style={{ ...s.td, fontSize: 12, color: '#64748b' }}>{e.designation || '—'}</td>
+                    <td style={s.td}>
+                      <Badge value={e.status === '1' ? 'active' : 'inactive'} colorMap={{ active: '#16a34a', inactive: '#94a3b8' }} labelMap={{ active: 'Active', inactive: 'Inactive' }} />
+                    </td>
+                    <td style={s.td}>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button style={s.actionBtn('#7c3aed')} onClick={() => openEditEmp(e)}>Edit</button>
+                        <button style={s.actionBtn(e.status === '1' ? '#f59e0b' : '#16a34a')} onClick={() => setEmpConfirm(e)}>
+                          {e.status === '1' ? 'Deactivate' : 'Activate'}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )
+        ) : null}
+        {tab === 'users' && (loading ? (
           <div style={{ padding: 32, textAlign: 'center', color: '#94a3b8', fontSize: 13 }}>Loading users…</div>
         ) : users.length === 0 ? (
           <div style={{ padding: 32, textAlign: 'center', color: '#94a3b8', fontSize: 13 }}>No users found. Add one to get started.</div>
@@ -167,7 +293,7 @@ export default function UserManagement() {
               </tr>
             </thead>
             <tbody>
-              {users.map(u => (
+              {users.filter(u => u.status === 'active').map(u => (
                 <tr key={u.id} style={{ opacity: u.status === 'inactive' ? .55 : 1 }}>
                   <td style={{ ...s.td, ...s.nameCell }}>
                     {u.name}
@@ -206,8 +332,79 @@ export default function UserManagement() {
               ))}
             </tbody>
           </table>
-        )}
+        ))}
       </div>
+
+      {/* Employee Add / Edit Modal */}
+      {empModal && (
+        <div style={s.overlay} onClick={closeEmpModal}>
+          <div style={s.modalBox} onClick={e => e.stopPropagation()}>
+            <div style={s.modalTitle}>{empModal === 'add' ? 'Add Store Employee' : 'Edit Employee'}</div>
+            <div style={s.row}>
+              <label style={s.label}>Full Name *</label>
+              <input style={s.input} value={empForm.name} onChange={e => setEmpForm(f => ({ ...f, name: e.target.value }))} placeholder="e.g. Rahul Sharma" />
+            </div>
+            {empModal === 'add' && <>
+              <div style={s.row}>
+                <label style={s.label}>Employee Code *</label>
+                <input style={s.input} value={empForm.code} onChange={e => setEmpForm(f => ({ ...f, code: e.target.value.toUpperCase() }))} placeholder="e.g. EMP001" />
+              </div>
+              <div style={s.row}>
+                <label style={s.label}>Store Code *</label>
+                <input style={s.input} value={empForm.storeCode} onChange={e => setEmpForm(f => ({ ...f, storeCode: e.target.value.toUpperCase() }))} placeholder="e.g. HB27" />
+              </div>
+            </>}
+            <div style={s.row}>
+              <label style={s.label}>Mobile *</label>
+              <input style={s.input} value={empForm.mobile} onChange={e => setEmpForm(f => ({ ...f, mobile: e.target.value }))} placeholder="10-digit mobile number" />
+            </div>
+            <div style={s.row}>
+              <label style={s.label}>Designation</label>
+              <select style={s.select} value={empForm.designation} onChange={e => setEmpForm(f => ({ ...f, designation: e.target.value }))}>
+                <option value="">— Select —</option>
+                <option value="SM">SM</option>
+                <option value="ASM">ASM</option>
+                <option value="Staff">Staff</option>
+                <option value="Security">Security</option>
+                <option value="Other">Other</option>
+              </select>
+            </div>
+            {empModal === 'edit' && (
+              <div style={s.row}>
+                <label style={s.label}>Status</label>
+                <select style={s.select} value={empForm.status} onChange={e => setEmpForm(f => ({ ...f, status: e.target.value }))}>
+                  <option value="1">Active</option>
+                  <option value="0">Inactive</option>
+                </select>
+              </div>
+            )}
+            {empError && <div style={{ background: '#fef2f2', color: '#dc2626', border: '1px solid #fca5a5', borderRadius: 7, padding: '8px 12px', fontSize: 12, marginBottom: 12 }}>{empError}</div>}
+            <div style={s.actions}>
+              <button style={s.cancelBtn} onClick={closeEmpModal} disabled={empSaving}>Cancel</button>
+              <button style={s.saveBtn} onClick={handleSaveEmp} disabled={empSaving}>{empSaving ? 'Saving…' : empModal === 'add' ? 'Add Employee' : 'Save Changes'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Employee deactivate confirm */}
+      {empConfirm && (
+        <div style={s.overlay} onClick={() => setEmpConfirm(null)}>
+          <div style={s.confirmBox} onClick={e => e.stopPropagation()}>
+            <div style={s.confirmMsg}>
+              {empConfirm.status === '1'
+                ? `Deactivate ${empConfirm.name}? They will no longer appear in lookups.`
+                : `Reactivate ${empConfirm.name}?`}
+            </div>
+            <div style={s.confirmBtns}>
+              <button style={s.cancelBtn} onClick={() => setEmpConfirm(null)}>Cancel</button>
+              <button style={empConfirm.status === '1' ? s.warnBtn : s.saveBtn} onClick={() => handleToggleEmp(empConfirm)}>
+                {empConfirm.status === '1' ? 'Deactivate' : 'Activate'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Add / Edit Modal */}
       {modal && (

@@ -4,12 +4,12 @@ import { vmm } from '../api/vmm';
 
 const AuthContext = createContext(null);
 
-// Hardcoded users — bypass MySQL lookup. type controls label and feature access.
+// Hardcoded superadmins only — everyone else is looked up in vmm_users table.
 const HARDCODED_USERS = {
   'inder@openmind.in':    'superadmin',
-  'amandeep@openmind.in': 'superadmin',
+  'amandeep@openmind.in': 'admin',
   'intern@openmind.in':   'admin',
-  'deepansh@openmind.in': 'admin',
+  'kajal@openmind.in':    'admin',
 };
 
 export function AuthProvider({ children }) {
@@ -36,17 +36,13 @@ export function AuthProvider({ children }) {
     setRoleLoading(true);
     vmm.getUserRole(msEmail)
       .then(res => {
-        // The live n8n workflow returns { found: true, user }, while the demo
-        // SQL middleware returns { success: true, user, role }. Accept either.
-        const user = res?.user;
-        const found = res?.found === true || (!!user && res?.success !== false);
-        if (found && user) {
+        if (res.found && res.user) {
           setCurrentUser({
-            id:    user.id,
-            name:  user.name || msName,
+            id:    res.user.id,
+            name:  res.user.name || msName,
             email: msEmail,
-            role:  user.role || res.role,
-            type:  user.type || res.role,
+            role:  res.user.role  || 'agent',
+            type:  res.user.type  || 'agent',
           });
         } else {
           setCurrentUser(null);
