@@ -1,11 +1,16 @@
 import { msalInstance, loginRequest, SHARED_MAILBOX } from './msalConfig';
 import { AC_VENDOR_MAP, LIFT_VENDOR_MAP, getSmEmail, HO_POC, getVendorEscalation } from './escalationMatrix';
+import { getWarrantyVendorEmail } from '../data/warrantyVendors';
 
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 
 // ── TEST MODE — set true to redirect ALL outbound emails to TEST_EMAIL ────────
 const TEST_MODE  = false;
 const TEST_EMAIL = 'inder@openmind.in';
+
+// Dev/testing uses demo_vmm and must never send real mail. Set
+// VITE_ALLOW_LIVE_EMAIL=true only when explicitly authorised for live testing.
+const DEMO_MODE = import.meta.env.DEV && import.meta.env.VITE_ALLOW_LIVE_EMAIL !== 'true';
 
 // Delta link persisted in sessionStorage so refresh survives page reloads within the session
 const DELTA_KEY = 'vmm_inbox_delta_link';
@@ -49,6 +54,16 @@ function buildRecipients(input) {
       ? { emailAddress: { name: m[1].trim(), address: m[2].trim() } }
       : { emailAddress: { address } };
   });
+}
+
+// Only pass real addresses to Graph. AMC sheets also contain websites and
+// "a@x.com / b@x.com" style separators.
+function cleanEmailList(value) {
+  return [...new Set(String(value || '')
+    .split(/[,;/]/)
+    .map(e => e.trim())
+    .filter(e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)))]
+    .join(', ');
 }
 
 function formatMessage(m) {
@@ -304,6 +319,7 @@ function buildThreadResult(raw) {
 
 // ── Send new email from shared mailbox ────────────────────────────────────────
 export async function sendSharedMailboxEmail({ toEmail, ccEmails, subject, htmlBody }) {
+  if (DEMO_MODE) return { messageId: 'demo-draft', conversationId: 'demo-conversation', demo: true };
   const token = await getAccessToken();
   const base = `${GRAPH}/users/${encodeURIComponent(SHARED_MAILBOX)}`;
 
@@ -331,6 +347,7 @@ export async function sendSharedMailboxEmail({ toEmail, ccEmails, subject, htmlB
 
 // ── Reply on thread ───────────────────────────────────────────────────────────
 export async function replyOnThread({ messageId, htmlBody, toEmail, ccEmails }) {
+  if (DEMO_MODE) return { success: true, demo: true };
   const token = await getAccessToken();
   const base = `${GRAPH}/users/${encodeURIComponent(SHARED_MAILBOX)}`;
 
@@ -369,6 +386,7 @@ export async function replyOnThread({ messageId, htmlBody, toEmail, ccEmails }) 
 
 // ── Categorize/tag email ──────────────────────────────────────────────────────
 export async function categorizeEmail(messageId, categories) {
+  if (DEMO_MODE) return { success: true, demo: true };
   const token = await getAccessToken();
   const mailbox = encodeURIComponent(SHARED_MAILBOX);
 
@@ -383,6 +401,7 @@ export async function categorizeEmail(messageId, categories) {
 
 // ── Mark as read ──────────────────────────────────────────────────────────────
 export async function markAsRead(messageId) {
+  if (DEMO_MODE) return { success: true, demo: true };
   const token = await getAccessToken();
   const mailbox = encodeURIComponent(SHARED_MAILBOX);
 
@@ -399,6 +418,7 @@ export async function markAsRead(messageId) {
 const ESCALATION_TEAM = ['inder@openmind.in', 'deepansh@openmind.in'];
 
 async function sendFromSharedMailbox({ subject, htmlBody, toAddresses, ccAddresses = [] }) {
+  if (DEMO_MODE) return { success: true, messageId: 'demo-draft', demo: true };
   const token = await getAccessToken();
   const base = `${GRAPH}/users/${encodeURIComponent(SHARED_MAILBOX)}`;
 
@@ -434,69 +454,143 @@ async function sendFromSharedMailbox({ subject, htmlBody, toAddresses, ccAddress
 }
 
 // ── Resolve vendor email for escalation routing ───────────────────────────────
-// Priority: store-specific AMC map → state-wise OEM escalation → pan-India fallback
-function resolveVendorEmail(storeCode, productName, vendorName, storeState, storeCity) {
+// Priority: warranty master (Under Warranty only) → store AMC → OEM matrix.
+// Exported so the UI can preview the same address that sendEscalationEmail uses.
+export function resolveVendorEmail(storeCode, productName, vendorName, storeState, storeCity, warrantyStatus = '') {
   const prod = (productName || '').toLowerCase().trim();
-  const code = (storeCode || '').toUpperCase();
+  const code = (storeCode || '').toUpperCase().trim();
+  const isWarranty = String(warrantyStatus || '').trim().toLowerCase() === 'under warranty';
+
+  // Under Warranty goes to the OEM / brand contact, not the AMC contractor.
+  if (isWarranty) {
+    const warrantyEmail = cleanEmailList(getWarrantyVendorEmail(vendorName));
+    if (warrantyEmail) {
+      return { email: warrantyEmail, name: vendorName || '', source: 'Warranty vendor master' };
+    }
+  }
 
   // AC / Server Room AC → store-specific AMC vendor (most accurate)
   if (prod === 'ac' || prod === 'air conditioner' || prod === 'server room ac') {
     const entry = AC_VENDOR_MAP[code];
-    if (entry?.ve) return { email: entry.ve, name: entry.vn || vendorName };
+    const email = cleanEmailList(entry?.ve);
+    if (email) return { email, name: entry.vn || vendorName || '', source: 'AC AMC vendor map' };
   }
 
   // Lift / Escalator → store-specific vendor
   if (prod === 'lift' || prod === 'escalator' || prod === 'lift battery') {
     const entry = LIFT_VENDOR_MAP[code];
-    if (entry?.ve) return { email: entry.ve, name: entry.vn || vendorName };
+    const email = cleanEmailList(entry?.ve);
+    if (email) return { email, name: entry.vn || vendorName || '', source: 'Lift AMC vendor map' };
   }
 
   // City+state-wise OEM escalation (Carrier, BlueStar, Hitachi, Fuji, Adtech, KONE, Atandra…)
   const oemHit = getVendorEscalation(vendorName, storeState, 1, storeCity);
-  if (oemHit) return { email: oemHit.email, name: vendorName, level: 1, vendor: oemHit.vendor };
+  const oemEmail = cleanEmailList(oemHit?.email);
+  if (oemEmail) return { email: oemEmail, name: vendorName || oemHit.vendor, source: `${oemHit.vendor} escalation matrix` };
 
   // Product-name-based OEM lookup when no vendorName provided
   const oemByProd = getVendorEscalation(productName, storeState, 1, storeCity);
-  if (oemByProd) return { email: oemByProd.email, name: productName, level: 1, vendor: oemByProd.vendor };
+  const oemProdEmail = cleanEmailList(oemByProd?.email);
+  if (oemProdEmail) return { email: oemProdEmail, name: productName, source: `${oemByProd.vendor} escalation matrix` };
 
   return null;
 }
 
+// One routing decision shared by preview, content builder and sender.
+// Priority: manual entry → warranty master (Under Warranty) → live store-AMC row
+// → static AMC/OEM matrix → FM fallback.
+function resolveEscalationVendor({
+  storeCode, productName, vendorName, storeState, storeCity, warrantyStatus = '',
+  manualVendorEmail = '', amcVendorEmail = '', amcVendorName = '', amcVendorSource = '',
+}) {
+  const manualEmail = cleanEmailList(manualVendorEmail);
+  if (manualEmail) {
+    return { email: manualEmail, name: vendorName || '', source: 'manual' };
+  }
+  if (String(warrantyStatus || '').trim().toLowerCase() === 'under warranty') {
+    const warrantyEmail = cleanEmailList(getWarrantyVendorEmail(vendorName));
+    if (warrantyEmail) {
+      return { email: warrantyEmail, name: vendorName || '', source: 'Warranty vendor master' };
+    }
+  }
+  const liveAmcEmail = cleanEmailList(amcVendorEmail);
+  if (liveAmcEmail) {
+    return {
+      email: liveAmcEmail,
+      name: amcVendorName || vendorName || '',
+      source: amcVendorSource || 'Store AMC vendor',
+    };
+  }
+  return resolveVendorEmail(storeCode, productName, vendorName, storeState, storeCity, warrantyStatus);
+}
+
 // ── Resolve escalation recipients (exported so form can preview before sending) ─
-export function resolveEscalationRecipients({ storeCode, storeEmail, storeName, fmEmail, fmName, vendorName, productName, storeState, storeCity, skipSM = false, skipHO = false, skipFM = false, manualVendorEmail = '' }) {
-  const smEmail        = getSmEmail(storeCode);
-  const hoPoc          = HO_POC[productName] || HO_POC['DEFAULT'];
-  const resolvedVendor = vendorName || '—';
-  const isVendorCase   = !!manualVendorEmail;
+export function resolveEscalationRecipients({
+  storeCode, storeEmail, storeName, fmEmail, fmName, vendorName, productName, storeState, storeCity,
+  clientEmail = '', clientName = '',
+  skipSM = false, skipHO = false, skipFM = false,
+  warrantyStatus = '',
+  manualVendorEmail = '', amcVendorEmail = '', amcVendorName = '', amcVendorSource = '',
+}) {
+  const smEmail = getSmEmail(storeCode);
+  const hoPoc   = HO_POC[productName] || HO_POC['DEFAULT'];
+
+  const autoVendor          = resolveEscalationVendor({
+    storeCode, productName, vendorName, storeState, storeCity, warrantyStatus,
+    manualVendorEmail, amcVendorEmail, amcVendorName, amcVendorSource,
+  });
+  const vendorEmail         = autoVendor?.email || '';
+  const vendorNameEffective = autoVendor?.name || vendorName || '';
+  const isVendorCase        = !!vendorEmail;
+  const resolvedVendor      = isVendorCase ? (vendorNameEffective || '—') : (fmName || 'FM');
 
   const makeAddr = (email, name) => ({ emailAddress: { address: email, name: name || '' } });
   const addUniq  = (list, email, name) => {
-    if (email && !list.some(x => x.emailAddress.address === email)) list.push(makeAddr(email, name));
+    if (email && !list.some(x => x.emailAddress.address.toLowerCase() === email.toLowerCase())) list.push(makeAddr(email, name));
   };
 
-  // TO = all vendor emails (comma-separated or single) entered manually / from matrix
-  const toAddresses = manualVendorEmail
-    ? manualVendorEmail.split(',').map(e => e.trim()).filter(Boolean).map(e => makeAddr(e, vendorName || ''))
-    : [];
-
-  // CC = always SM + FM + HO (auto from store lookup)
+  // Preview must match buildEscalationEmailContent/sendEscalationEmailDirect:
+  // vendor cases go to the vendor, otherwise the FM is the TO recipient.
+  const toAddresses = [];
   const ccAddresses = [];
-  if (!skipSM && smEmail)      addUniq(ccAddresses, smEmail, `SM ${storeCode}`);
-  if (!skipFM && fmEmail)      addUniq(ccAddresses, fmEmail, fmName);
-  if (!skipHO && hoPoc?.email) addUniq(ccAddresses, hoPoc.email, hoPoc.name);
+  if (isVendorCase) {
+    vendorEmail.split(',').map(e => e.trim()).filter(Boolean)
+      .forEach(e => addUniq(toAddresses, e, vendorNameEffective));
+    if (!skipSM && smEmail)      addUniq(ccAddresses, smEmail, `SM ${storeCode}`);
+    if (storeEmail)              addUniq(ccAddresses, storeEmail, storeName || 'Store');
+    if (!skipFM && fmEmail)      addUniq(ccAddresses, fmEmail, fmName);
+    if (!skipHO && hoPoc?.email) addUniq(ccAddresses, hoPoc.email, hoPoc.name);
+    // The client who raised the complaint is always kept in the loop on escalation.
+    if (clientEmail)             addUniq(ccAddresses, clientEmail, clientName || 'Client');
+  } else if (fmEmail) {
+    addUniq(toAddresses, fmEmail, fmName || '');
+    if (!skipSM && smEmail)      addUniq(ccAddresses, smEmail, `SM ${storeCode}`);
+    if (storeEmail)              addUniq(ccAddresses, storeEmail, storeName || '');
+    if (!skipHO && hoPoc?.email) addUniq(ccAddresses, hoPoc.email, hoPoc.name);
+    if (clientEmail)             addUniq(ccAddresses, clientEmail, clientName || 'Client');
+  }
 
-  return { toAddresses, ccAddresses, isVendorCase, resolvedVendor };
+  return {
+    toAddresses,
+    ccAddresses,
+    isVendorCase,
+    resolvedVendor,
+    vendorEmail,
+    vendorSource: autoVendor?.source || '',
+  };
 }
 
 // ── Build escalation email content (recipients + HTML) without sending ────────
 // Returns { toEmail, ccEmails, subject, htmlBody } for passing to n8n
 export function buildEscalationEmailContent({
   storeCode, storeName, storeEmail, fmName, fmEmail, region, zone, storeState, storeCity,
+  clientEmail = '', clientName = '',
   vendorName, productName, natureOfComplaint, complaints = [],
   extraToEmails = [], extraCcEmails = [],
   attachmentLinks = [],
   skipSM = false, skipHO = false, skipFM = false,
-  manualVendorEmail = '',
+  warrantyStatus = '',
+  manualVendorEmail = '', amcVendorEmail = '', amcVendorName = '', amcVendorSource = '',
 }) {
   const nos = complaints.map(c => c.complaintno).join(', ');
   const isMultiple = complaints.length > 1;
@@ -506,14 +600,22 @@ export function buildEscalationEmailContent({
       list.push(makeAddr(email, name));
   };
 
-  const isVendorCase = !!manualVendorEmail;
+  const autoVendor = resolveEscalationVendor({
+    storeCode, productName, vendorName, storeState, storeCity, warrantyStatus,
+    manualVendorEmail, amcVendorEmail, amcVendorName, amcVendorSource,
+  });
+  const vendorEmail         = autoVendor?.email || '';
+  const vendorNameEffective = autoVendor?.name || vendorName || '';
+  const isVendorCase        = !!vendorEmail;
   let toAddresses = [];
   let ccAddresses = [];
 
   if (isVendorCase) {
     const resolved = resolveEscalationRecipients({
-      storeCode, storeEmail, storeName, fmEmail, fmName, vendorName, productName, storeState, storeCity,
-      skipSM, skipHO, skipFM, manualVendorEmail,
+      storeCode, storeEmail, storeName, fmEmail, fmName,
+      clientEmail, clientName,
+      vendorName: vendorNameEffective, productName, storeState, storeCity, warrantyStatus,
+      skipSM, skipHO, skipFM, manualVendorEmail: vendorEmail,
     });
     toAddresses = resolved.toAddresses;
     ccAddresses = resolved.ccAddresses;
@@ -524,6 +626,7 @@ export function buildEscalationEmailContent({
     if (!skipSM) { const smEmail = getSmEmail(storeCode); if (smEmail) addUniq(ccAddresses, smEmail, `SM ${storeCode}`); }
     if (storeEmail) addUniq(ccAddresses, storeEmail, storeName || '');
     if (!skipHO && hoPoc?.email) addUniq(ccAddresses, hoPoc.email, hoPoc.name);
+    if (clientEmail) addUniq(ccAddresses, clientEmail, clientName || 'Client');
   }
 
   const extrasInput = v => (Array.isArray(v) ? v.join(',') : (v || ''));
@@ -537,7 +640,7 @@ export function buildEscalationEmailContent({
     ? `[VMM] New Complaints — ${storeCode} | ${productName} | ${complaints.length} Units`
     : `[VMM] New Complaint — ${storeCode} | ${productName} | ${nos}`;
 
-  const resolvedVendor = isVendorCase ? (vendorName || '—') : (fmName || 'FM');
+  const resolvedVendor = isVendorCase ? (vendorNameEffective || '—') : (fmName || 'FM');
 
   const rows = complaints.map((c, i) => `
     <tr style="background:${i % 2 === 0 ? '#fff' : '#f8fafc'}">
@@ -595,11 +698,13 @@ export function buildEscalationEmailContent({
 // ── Escalation email ──────────────────────────────────────────────────────────
 export async function sendEscalationEmailDirect({
   storeCode, storeName, storeEmail, fmName, fmEmail, region, zone, storeState, storeCity,
+  clientEmail = '', clientName = '',
   vendorName, productName, natureOfComplaint, complaints = [],
   extraToEmails = [], extraCcEmails = [],
   attachmentLinks = [],
   skipSM = false, skipHO = false, skipFM = false,
-  manualVendorEmail = '',
+  warrantyStatus = '',
+  manualVendorEmail = '', amcVendorEmail = '', amcVendorName = '', amcVendorSource = '',
 }) {
   const nos = complaints.map(c => c.complaintno).join(', ');
   const isMultiple = complaints.length > 1;
@@ -609,15 +714,23 @@ export async function sendEscalationEmailDirect({
       list.push(makeAddr(email, name));
   };
 
-  const isVendorCase = !!manualVendorEmail;
+  const autoVendor = resolveEscalationVendor({
+    storeCode, productName, vendorName, storeState, storeCity, warrantyStatus,
+    manualVendorEmail, amcVendorEmail, amcVendorName, amcVendorSource,
+  });
+  const vendorEmail         = autoVendor?.email || '';
+  const vendorNameEffective = autoVendor?.name || vendorName || '';
+  const isVendorCase        = !!vendorEmail;
   let toAddresses = [];
   let ccAddresses = [];
 
   if (isVendorCase) {
     // Vendor-based: TO = vendor email(s), CC = SM + FM + HO
     const resolved = resolveEscalationRecipients({
-      storeCode, storeEmail, storeName, fmEmail, fmName, vendorName, productName, storeState, storeCity,
-      skipSM, skipHO, skipFM, manualVendorEmail,
+      storeCode, storeEmail, storeName, fmEmail, fmName,
+      clientEmail, clientName,
+      vendorName: vendorNameEffective, productName, storeState, storeCity, warrantyStatus,
+      skipSM, skipHO, skipFM, manualVendorEmail: vendorEmail,
     });
     toAddresses = resolved.toAddresses;
     ccAddresses = resolved.ccAddresses;
@@ -629,6 +742,7 @@ export async function sendEscalationEmailDirect({
     if (!skipSM) { const smEmail = getSmEmail(storeCode); if (smEmail) addUniq(ccAddresses, smEmail, `SM ${storeCode}`); }
     if (storeEmail) addUniq(ccAddresses, storeEmail, storeName || '');
     if (!skipHO && hoPoc?.email) addUniq(ccAddresses, hoPoc.email, hoPoc.name);
+    if (clientEmail) addUniq(ccAddresses, clientEmail, clientName || 'Client');
   }
 
   // Merge any user-added extras
@@ -644,7 +758,7 @@ export async function sendEscalationEmailDirect({
     ? `[VMM] New Complaints — ${storeCode} | ${productName} | ${complaints.length} Units`
     : `[VMM] New Complaint — ${storeCode} | ${productName} | ${nos}`;
 
-  const resolvedVendor = isVendorCase ? (vendorName || '—') : (fmName || 'FM');
+  const resolvedVendor = isVendorCase ? (vendorNameEffective || '—') : (fmName || 'FM');
 
   const rows = complaints.map((c, i) => `
     <tr style="background:${i % 2 === 0 ? '#fff' : '#f8fafc'}">
@@ -714,6 +828,7 @@ export async function sendNtrEmailDirect({
   requestNo, invalidItems = [],
   attachmentBase64 = '',
 }) {
+  if (DEMO_MODE) return { success: true, demo: true };
   const invalidBlock = invalidItems.length
     ? `<p style="margin:16px 0 6px">The following article numbers were not found in the non-trading master file:</p>
        <table style="border-collapse:collapse;margin-bottom:16px">

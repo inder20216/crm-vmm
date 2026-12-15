@@ -1,7 +1,8 @@
-import { useState, Component } from 'react';
+import { useEffect, useState, Component } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { useIsAuthenticated, useMsal } from '@azure/msal-react';
 import { loginRequest } from './auth/msalConfig';
+import { vmm } from './api/vmm';
 import { useAuth } from './context/AuthContext';
 
 class ErrorBoundary extends Component {
@@ -30,6 +31,7 @@ class ErrorBoundary extends Component {
   }
 }
 export { ErrorBoundary };
+import { setWarrantyVendorRemoteRows } from './data/warrantyVendors';
 import Sidebar from './components/Layout/Sidebar';
 import Dashboard from './pages/Dashboard';
 import CaseLoggingForm from './components/CaseLogging/CaseLoggingForm';
@@ -38,6 +40,7 @@ import EmailComplaints    from './pages/EmailComplaints';
 import NtrRequests        from './pages/NtrRequests';
 import ComplaintDetail    from './pages/ComplaintDetail';
 import Reports             from './pages/Reports';
+import AmcVendors          from './pages/AmcVendors';
 import FollowUp            from './pages/FollowUp';
 import BulkClose           from './pages/BulkClose';
 import UserManagement      from './pages/UserManagement';
@@ -138,6 +141,22 @@ export default function App() {
   const { instance } = useMsal();
   const { currentUser, roleLoading } = useAuth();
 
+  // Cache SQL warranty emails at startup so escalation routing and the case
+  // wizards can resolve them synchronously. A missing table (503) simply leaves
+  // the cache empty, and the browser-local master remains usable.
+  useEffect(() => {
+    if (!isAuthenticated || !currentUser) return undefined;
+    let cancelled = false;
+    vmm.getWarrantyVendors()
+      .then(rows => {
+        if (!cancelled) setWarrantyVendorRemoteRows(rows);
+      })
+      .catch(() => {
+        if (!cancelled) setWarrantyVendorRemoteRows([]);
+      });
+    return () => { cancelled = true; };
+  }, [isAuthenticated, currentUser]);
+
   const handleLogin = () => {
     setLoginLoading(true);
     instance.loginRedirect(loginRequest).catch(e => { console.error('Login failed', e); setLoginLoading(false); });
@@ -162,6 +181,14 @@ export default function App() {
         <div className="app-body">
           <header className="top-bar">
             <span className="top-bar-title">VMM Facility Management CRM</span>
+            {import.meta.env.DEV && (
+              <span
+                title="Local testing: SQL writes go to demo_vmm and outbound emails are suppressed."
+                style={{ fontSize: 10, background: '#f59e0b22', color: '#b45309', borderRadius: 10, padding: '2px 8px', fontWeight: 700 }}
+              >
+                DEMO MODE
+              </span>
+            )}
             <div className="top-bar-user" style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
               <ErrorBoundary silent><MissedCallsWidget /></ErrorBoundary>
               <span className="user-dot" />
@@ -192,6 +219,7 @@ export default function App() {
               <Route path="/followup-flow"    element={<RoleRoute adminOnly><FollowUpFlow /></RoleRoute>} />
               <Route path="/bulk-close"       element={<RoleRoute adminOnly><BulkClose /></RoleRoute>} />
               <Route path="/call-logs"        element={<RoleRoute adminOnly><CallLogs /></RoleRoute>} />
+              <Route path="/amc-vendors"      element={<RoleRoute adminOnly><AmcVendors /></RoleRoute>} />
               <Route path="/reports"          element={<RoleRoute adminOnly><Reports /></RoleRoute>} />
               <Route path="/users"            element={<RoleRoute adminOnly><UserManagement /></RoleRoute>} />
               <Route path="/vendors"          element={<RoleRoute adminOnly><VendorManagement /></RoleRoute>} />

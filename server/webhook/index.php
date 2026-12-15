@@ -1,7 +1,7 @@
 <?php
 /**
  * VMM CRM — PHP Webhook Router
- * Drop this file + .htaccess into /webhook/ on vmm.openmindservices.in
+ * Drop this file + .htaccess into /webhook/ on crmvmm.openmindservices.in
  * Replaces all n8n workflows for core CRM operations.
  */
 
@@ -23,7 +23,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') { http_response_code(200); exit; }
 require_once __DIR__ . '/../common/constraints/dbconfig.php';
 $db = mysqli_connect(constant('dbhost'), constant('dbusername'), constant('dbpassword'), constant('dbname'));
 if (!$db) { http_response_code(500); echo json_encode(['success'=>false,'error'=>'DB connection failed']); exit; }
-mysqli_select_db($db, 'vmmdb');
+mysqli_select_db($db, 'vmmdb'); // LIVE production DB (was demo_vmm during testing)
 mysqli_set_charset($db, 'utf8mb4');
 $px = 'vmm_';
 
@@ -188,7 +188,7 @@ try {
             fail("Unknown sheet: $sheet", 404);
         }
 
-    // ── AMC vendor management (production vmmdb) ─────────────────────────────
+    // ── Store-wise AMC vendors (production vmmdb) ────────────────────────────
     case 'vmm-amc-vendors':
         $r = rows($db, "SELECT store_code       AS storeCode,
                                store_name       AS storeName,
@@ -235,6 +235,7 @@ try {
             'vendorPhone' => $vendorPhone,
         ]]);
 
+    // ── AMC bulk import (blank cells never erase an existing email/phone) ──────
     case 'vmm-amc-vendors-import':
         if ($METHOD !== 'POST') fail('POST required');
         $input = is_array($body['rows'] ?? null) ? $body['rows'] : [];

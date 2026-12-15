@@ -1,0 +1,97 @@
+.vim-overlay {
+  position: fixed; inset: 0; z-index: 1100;
+  display: flex; align-items: center; justify-content: center;
+  padding: 20px; background: rgba(15, 23, 42, .5);
+}
+.vim-modal {
+  width: 100%; max-width: 760px; max-height: 92vh; overflow: auto;
+  background: #fff; border-radius: 14px; box-shadow: 0 20px 60px rgba(0,0,0,.25);
+  display: flex; flex-direction: column;
+}
+.vim-head {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  padding: 20px 22px 14px; border-bottom: 1px solid #f1f5f9;
+}
+.vim-head h3 { margin: 0 0 3px; font-size: 17px; font-weight: 700; color: #1e1b4b; }
+.vim-head p  { margin: 0; font-size: 12px; color: #64748b; }
+.vim-close {
+  border: none; background: #f1f5f9; color: #64748b; cursor: pointer;
+  width: 28px; height: 28px; border-radius: 6px; font-size: 18px; line-height: 1;
+}
+.vim-close:hover { background: #e2e8f0; color: #334155; }
+
+.vim-body { padding: 18px 22px; display: flex; flex-direction: column; gap: 14px; }
+
+.vim-drop {
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  padding: 24px 18px; border: 2px dashed #cbd5e1; border-radius: 12px;
+  background: #f8fafc; color: #64748b; text-align: center;
+  transition: border-color .15s, background .15s;
+}
+.vim-drop.over { border-color: #4f46e5; background: #eef2ff; }
+.vim-drop.has-file { border-style: solid; border-color: #a5b4fc; background: #f5f7ff; }
+.vim-drop strong { font-size: 14px; color: #334155; }
+.vim-drop span { font-size: 12px; }
+.vim-drop-icon { font-size: 24px; line-height: 1; color: #6366f1; }
+.vim-drop .vim-btn-ghost { margin-top: 4px; }
+
+.vim-field { display: flex; flex-direction: column; gap: 5px; }
+.vim-field label { font-size: 12px; font-weight: 600; color: #475569; }
+.vim-field label span { font-weight: 400; color: #94a3b8; }
+.vim-field select {
+  padding: 9px 11px; border: 1px solid #dbe3ef; border-radius: 8px;
+  font-size: 13px; background: #fff; color: #334155; outline: none;
+}
+.vim-field select:focus { border-color: #4f46e5; box-shadow: 0 0 0 3px rgba(79,70,229,.1); }
+
+.vim-summary { display: flex; flex-wrap: wrap; gap: 8px; }
+.vim-summary span {
+  padding: 4px 10px; border-radius: 20px; font-size: 12px; font-weight: 600;
+  background: #f1f5f9; color: #475569;
+}
+.vim-summary .ok   { background: #dcfce7; color: #15803d; }
+.vim-summary .warn { background: #fef3c7; color: #b45309; }
+.vim-summary .bad  { background: #fee2e2; color: #b91c1c; }
+
+.vim-issues {
+  margin: 0; padding: 10px 14px; list-style: none;
+  border-radius: 8px; background: #fffbeb; font-size: 12px;
+  display: flex; flex-direction: column; gap: 3px; max-height: 130px; overflow: auto;
+}
+.vim-issues li { color: #92400e; }
+.vim-issues li.bad  { color: #b91c1c; }
+.vim-issues li.warn { color: #b45309; }
+
+.vim-preview { border: 1px solid #e2e8f0; border-radius: 10px; overflow: auto; max-height: 280px; }
+.vim-preview table { width: 100%; border-collapse: collapse; font-size: 12px; min-width: 520px; }
+.vim-preview thead { position: sticky; top: 0; background: #f8fafc; }
+.vim-preview th {
+  text-align: left; padding: 8px 12px; white-space: nowrap;
+  font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em;
+  color: #64748b; border-bottom: 1px solid #e2e8f0;
+}
+.vim-preview td { padding: 7px 12px; border-bottom: 1px solid #f1f5f9; color: #374151; }
+.vim-preview tbody tr:last-child td { border-bottom: none; }
+.vim-preview p { margin: 0; padding: 8px 12px; font-size: 11px; color: #94a3b8; }
+.vim-code { font-family: monospace; font-weight: 700; color: #1e1b4b; }
+.vim-email { font-size: 11px; color: #64748b; }
+.vim-muted { color: #cbd5e1; }
+
+.vim-error { margin: 0; font-size: 12px; color: #dc2626; font-weight: 600; }
+
+.vim-actions {
+  display: flex; justify-content: flex-end; gap: 9px;
+  padding: 14px 22px 20px; border-top: 1px solid #f1f5f9;
+}
+.vim-btn-ghost, .vim-btn-primary {
+  padding: 9px 16px; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer;
+}
+.vim-btn-ghost { border: 1px solid #e2e8f0; background: #fff; color: #475569; }
+.vim-btn-ghost:hover { background: #f8fafc; }
+.vim-btn-primary { border: 1px solid #4f46e5; background: #4f46e5; color: #fff; }
+.vim-btn-primary:hover { background: #4338ca; }
+.vim-btn-primary:disabled, .vim-btn-ghost:disabled { opacity: .55; cursor: not-allowed; }
+
+@media (max-width: 700px) {
+  .vim-modal { max-height: 95vh; }
+}

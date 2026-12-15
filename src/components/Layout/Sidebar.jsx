@@ -17,6 +17,7 @@ const ADMIN_NAV = [
   { label: 'Follow-up Flow',  icon: '🔀', to: '/followup-flow' },
   { label: 'Bulk Close',      icon: '✅', to: '/bulk-close'    },
   { label: 'Call Logs',        icon: '📞', to: '/call-logs'     },
+  { label: 'AMC Vendors',     icon: '🏭', to: '/amc-vendors'   },
   { label: 'Reports',         icon: '📊', to: '/reports'       },
   { label: 'User Management', icon: '👥', to: '/users'         },
   { label: 'Vendor Master',   icon: '🏭', to: '/vendors'       },

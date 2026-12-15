@@ -1,5 +1,6 @@
 import * as graph from '../auth/graphService';
 import { vmm } from '../api/vmm';
+import { toWarrantyLabel } from '../components/CaseLogging/caseWorkflow';
 
 export const STAGES = {
   fetch:    { label: 'Fetch',            engine: 'Mailbox connector (required)' },
@@ -14,8 +15,90 @@ export const STAGES = {
 
 const REQUIRED_FIELDS = ['storeCode', 'productName', 'natureOfProblem', 'description'];
 
+export const MISSING_INFO_MARKER = 'VMM-MISSING-INFO';
+
+const MISSING_INFO_LABELS = {
+  storeCode: 'Store code',
+  employeeCode: 'Employee code',
+  employeeName: 'Employee name',
+  contactNumber: 'Contact number',
+  productName: 'Product name',
+  natureOfProblem: 'Nature of complaint',
+  description: 'Problem description',
+};
+
+export function buildMissingInfoReply(missingFields = [], context = {}) {
+  const fields = [...new Set(missingFields.filter(Boolean))]
+    .map(f => MISSING_INFO_LABELS[f] || f.replace(/([A-Z])/g, ' $1').replace(/^./, c => c.toUpperCase()));
+  return [
+    'Dear Store Team,',
+    '',
+    'Thank you for writing to us. We could not log the complaint because the following details were not available in your email:',
+    '',
+    ...(fields.length ? fields.map(f => `• ${f}`) : ['• Complaint details required by the template']),
+    '',
+    'Kindly reply to this email with the above information so we can register and assign the complaint.',
+    '',
+    ...(context.subject ? [`Reference: ${context.subject}`] : []),
+    '',
+    'Regards,',
+    'VMM Helpdesk Team',
+    'Open Mind Services Limited',
+  ].join('\n');
+}
+
+export function hasMissingInfoReply(messages = []) {
+  return (messages || []).some(m => {
+    const text = [m.uniqueBodyHtml, m.bodyHtml, m.body, m.uniqueBody, m.bodyPreview]
+      .filter(Boolean).join(' ');
+    return text.includes(MISSING_INFO_MARKER);
+  });
+}
+
 export function normalizeText(value) {
   return (value || '').toString().toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function threadSubject(email) {
+  return normalizeText(email?.subject || '')
+    .replace(/^(re|fw|fwd)\s+/, '')
+    .replace(/^demo for testing purpose only\s*/, '')
+    .trim();
+}
+
+function threadFrom(email) {
+  return normalizeText(email?.fromAddr || email?.from || email?.fromDisplay || '');
+}
+
+/** Identity used to connect a client's follow-up to the original WIP case. */
+export function threadIdentity(email) {
+  const conversationId = String(email?.conversationId || '').trim();
+  if (conversationId) return `conv:${conversationId}`;
+  return `sub:${threadSubject(email)}|from:${threadFrom(email)}`;
+}
+
+export function wipEmailId(wip) {
+  return String(wip?.id || wip?.emailId || '').trim();
+}
+
+/**
+ * Find the WIP that owns an email. Graph keeps replies in one conversationId,
+ * but some clients start a fresh thread with "Re:" in the subject — so also
+ * match on the normalised subject + sender before considering a new case.
+ */
+export function findWipForEmail(wips = [], email = {}) {
+  const list = (wips || []).filter(Boolean);
+  const emailId = String(email?.id || '').trim();
+  const conversationId = String(email?.conversationId || '').trim();
+  const identity = threadIdentity(email);
+  const subject = threadSubject(email);
+  const from = threadFrom(email);
+
+  return list.find(w => wipEmailId(w) && wipEmailId(w) === emailId)
+    || list.find(w => conversationId && String(w.conversationId || '') === conversationId)
+    || list.find(w => identity && threadIdentity(w) === identity)
+    || list.find(w => subject && from && threadSubject(w) === subject && threadFrom(w) === from)
+    || null;
 }
 
 export function findBestByText(items, text, fields) {
@@ -356,6 +439,8 @@ export function buildEscalatePreview(parseResult, verified, email, logPreview) {
     vendorName: parseResult?.vendorName || '',
     productName: parseResult?.productName || '',
     natureOfComplaint: parseResult?.natureOfProblem || '',
+    warrantyStatus: parseResult?.warrantyStatus
+      || toWarrantyLabel(parseResult?.contractType || '') || '',
     complaints: [{
       complaintno: 'PREVIEW',
       productLocation: parseResult?.description || '',

@@ -1,106 +1,16 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import { vmm } from '../../api/vmm';
 import { useAuth } from '../../context/AuthContext';
-
-const ATTACHMENT_MANDATORY = ['Breakdown', 'Repair'];
-
-// The VMM complaint workflow, shown step by step below Source of Complaint
-// Verify + Employee are combined into one step because they use the same search.
-const COMPLAINT_STEPS = [
-  { name: 'Verify & Employee', sub: 'Employee code, store code or mobile' },
-  { name: 'Product',        sub: 'Select specific item' },
-  { name: 'Category',       sub: 'Auto-filled from product' },
-  { name: 'Complaint',      sub: 'Nature of issue' },
-  { name: 'Warranty',       sub: 'AMC/Warranty status' },
-  { name: 'Vendor',         sub: 'Brand or vendor name' },
-  { name: 'Location',       sub: 'Where in the store?' },
-  { name: 'Photos',         sub: 'Upload images' },
-  { name: 'Remarks',        sub: 'Describe the problem' },
-  { name: 'Review',         sub: 'Check & submit' },
-];
-
-// Products whose AMC vendor varies by store — auto-fetched via the AC-AMC / Lift-AMC webhooks
-const AMC_LOOKUP_PRODUCTS = new Set(['ac', 'server room ac', 'lift', 'escalator']);
-
-// Products with one fixed, known vendor — no per-store lookup needed
-const FIXED_VENDOR_PRODUCTS = { sensormatic: 'Adtech' };
-const getFixedVendor = (name) => FIXED_VENDOR_PRODUCTS[norm(name)] || null;
-
-// Products routed straight to Facility Manager / HO Team — no vendor needed
-const HO_DIRECT_PRODUCTS = new Set([
-  'acp', 'baggage rack', 'carpet', 'cash drawer', 'cctv', 'chair', 'civil work',
-  'diesel motor', 'digital video recorder', 'door', 'drainage', 'drawer',
-  'electrical', 'emergency bulb', 'exhaust fan', 'fan', 'fire equipment', 'fire hydrant',
-  'fly catcher', 'genset battery', 'glass', 'glass door', 'glow sign board', 'lift battery',
-  'lights', 'lock', 'mirror', 'mobile', 'music system', 'paint work',
-  'queue manager', 'railing', 'ramp', 'shutter', 'speaker', 'submersible pump',
-  'table', 'tiles', 'transformer', 'trial room', 'trolley', 'washroom',
-  'water meter', 'water motor', 'water pipe', 'water tank', 'wooden work',
-]);
-
-// Products where vendor is optional — agent checks a sticker on the unit
-const FIRE_PRODUCTS = new Set([
-  'fire alarm', 'fire exit door', 'fire exit key box', 'fire extinguisher',
-  'fire hooter', 'fire panel', 'fire alarm panel', 'fire pump',
-  'fire sprinkler', 'sprinkler system', 'fire water motor', 'fire water tank',
-  'hose reel', 'smoke detector',
-]);
-
-// Warranty brand lists — same product→brand mapping used by the facility portal.
-const WARRANTY_VENDORS = [
-  'Adtech', 'Ahuja', 'Arihant Infocoom', 'Blue Star', 'Carrier', 'Consul Neowatt',
-  'Ece', 'Euronics', 'Fuji Tech', 'Godrej', 'Gunnebo', 'Hitachi', 'Hublit',
-  'Jindal Electric', 'Johnson', 'Kirloskar', 'Kone', 'Krykard Atandra', 'Mitsubishi',
-  'Mitzvah', 'Neptune', 'Omega', 'Otis Elevator', 'Pie Industries', 'Schindler',
-  'Tk Elevator', 'Viewon', 'Western Control And Automation',
-];
-
-const PRODUCT_VENDORS = {
-  'ac':                        ['Blue Star', 'Carrier', 'Hitachi', 'Mitsubishi'],
-  'air curtain':               ['Euronics', 'Mitzvah'],
-  'amplifier':                 ['Ahuja', 'Arihant Infocoom'],
-  'drainage':                  ['Adtech'],
-  'electrical panel':          ['Neptune', 'Western Control And Automation'],
-  'escalator':                 ['Ece', 'Kone'],
-  'fly catcher':               ['Mitzvah'],
-  'genset':                    ['Kirloskar'],
-  'led light':                 ['Hublit', 'Viewon'],
-  'lift':                      ['Ece', 'Fuji Tech', 'Johnson', 'Kone', 'Omega', 'Otis Elevator', 'Schindler', 'Tk Elevator'],
-  'mic':                       ['Ahuja', 'Arihant Infocoom'],
-  'safe lock':                 ['Godrej', 'Gunnebo'],
-  'sensormatic':               ['Adtech'],
-  'server room ac':            ['Blue Star', 'Carrier', 'Hitachi', 'Mitsubishi'],
-  'servo':                     ['Consul Neowatt', 'Krykard Atandra', 'Jindal Electric'],
-  'shampoo dispenser machine': ['Pie Industries'],
-  'track light':               ['Hublit', 'Viewon'],
-};
-
-function norm(s) { return (s || '').trim().toLowerCase(); }
-const getVendorsForProduct = (name) => PRODUCT_VENDORS[norm(name)] || WARRANTY_VENDORS;
-const isAmcLookupProduct = (name) => AMC_LOOKUP_PRODUCTS.has(norm(name));
-const isHoDirectProduct  = (name) => HO_DIRECT_PRODUCTS.has(norm(name));
-const isFireProductName  = (name) => FIRE_PRODUCTS.has(norm(name));
-const isGensetProduct    = (name) => norm(name) === 'genset';
-
-// Portal rule: temperature nature applies only to AC/Server Room AC.
-const TEMP_PRODUCTS = new Set(['ac', 'server room ac']);
-const showsTemperatureOption = (name) => TEMP_PRODUCTS.has(norm(name));
-const isTemperatureNature = (name) => norm(name).includes('temperature');
-
-// Portal routing after the Complaint step — these products skip the normal
-// Warranty/Vendor path (same as confirmComplaintType() in index (47).html).
-function getAutoWarranty(name) {
-  if (getFixedVendor(name))   return 'N/A — Fixed Vendor';
-  if (isHoDirectProduct(name)) return 'N/A — HO Direct';
-  if (isGensetProduct(name))   return 'N/A — Genset';
-  if (isFireProductName(name)) return 'N/A — Local Vendor';
-  return '';
-}
-const isAutoRoutedProduct = (name) => !!getAutoWarranty(name);
-const isVendorOwnedProduct = (name) => isAutoRoutedProduct(name) || isAmcLookupProduct(name);
-const AUTO_WARRANTY_VALUES = new Set([
-  'N/A — Fixed Vendor', 'N/A — HO Direct', 'N/A — Genset', 'N/A — Local Vendor',
-]);
+import { useAmcVendors } from '../../hooks/useAmcVendors';
+import {
+  ATTACHMENT_MANDATORY, COMPLAINT_STEPS, PRODUCT_VENDORS, AUTO_WARRANTY_VALUES,
+  getAutoWarranty, getFixedVendor, getVendorsForProduct, getAmcServiceType,
+  isAmcLookupProduct, isHoDirectProduct, isFireProductName, isGensetProduct,
+  isVendorOwnedProduct, norm, showsTemperatureOption, isTemperatureNature,
+  getStoreAmcVendors, resolveStoreAmcVendor, catalogOptions,
+} from './caseWorkflow';
+import { AddableSelect, ProductSearch, WorkflowStep } from './WorkflowControls';
+import { getWarrantyVendorEmail } from '../../data/warrantyVendors';
 
 function bufStr(v) {
   if (v == null) return '';
@@ -118,91 +28,6 @@ function pick(obj, ...keys) {
     if (v) return v;
   }
   return '';
-}
-
-function ProductSearch({ products, value, vendorName, onChange, error, disabled }) {
-  const [query,    setQuery]    = useState(value || '');
-  const [open,     setOpen]     = useState(false);
-  const [focused,  setFocused]  = useState(false);
-  const wrapRef = useRef(null);
-
-  // Portal product search matches product names only. SQL has one row per
-  // vendor, so collapse to one entry per product name as the HTML list does.
-  const matched = query.trim().length > 0
-    ? products.filter(p => p.name.toLowerCase().includes(query.toLowerCase()))
-    : products;
-
-  const seen = new Set();
-  const filtered = [];
-  for (const p of matched) {
-    const key = norm(p.name);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    filtered.push(p);
-  }
-
-  useEffect(() => {
-    if (!focused) setQuery(value || '');
-  }, [value, focused]);
-
-  useEffect(() => {
-    const handler = e => { if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false); };
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
-  }, []);
-
-  const select = (product) => {
-    setQuery(product.name);
-    setOpen(false);
-    setFocused(false);
-    onChange(product);
-  };
-
-  return (
-    <div ref={wrapRef} style={{ position: 'relative' }}>
-      <input
-        type="text"
-        className={error ? 'err' : ''}
-        placeholder={disabled ? 'Loading…' : 'Type to search product…'}
-        value={query}
-        disabled={disabled}
-        onChange={e => { setQuery(e.target.value); setOpen(true); }}
-        onFocus={() => { setFocused(true); setOpen(true); }}
-        onBlur={() => setFocused(false)}
-        autoComplete="off"
-      />
-      {open && filtered.length > 0 && (
-        <div className="product-dropdown">
-          {filtered.slice(0, 30).map((p, i) => (
-            <div key={i} className="product-option" onMouseDown={() => select(p)}>
-              <span className="product-option-name">{p.name}</span>
-              <span className="product-option-vendor">{isAmcLookupProduct(p.name) ? 'AMC vendor by store' : (p.category || '—')}</span>
-            </div>
-          ))}
-        </div>
-      )}
-      {open && query.trim().length > 0 && filtered.length === 0 && (
-        <div className="product-dropdown">
-          <div className="product-option-empty">No products found for "{query}"</div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function WorkflowStep({ n, title, sub, wide, children }) {
-  return (
-    <div className={`wf-field ${wide ? 'wf-wide' : ''}`}>
-      <div className="wf-label">
-        <span className="wf-num">{n}</span>
-        <span className="wf-label-text">
-          <span className="wf-title">{title}</span>
-          <span className="wf-sub">{sub}</span>
-        </span>
-      </div>
-      <div className="wf-control">{children}</div>
-    </div>
-  );
 }
 
 function addDays(date, days) {
@@ -230,6 +55,7 @@ const emptyForm = {
 
 export default function CaseLoggingForm() {
   const { currentUser } = useAuth();
+  const { rows: amcRows } = useAmcVendors();
   const [form, setForm]           = useState(emptyForm);
   const [errors, setErrors]       = useState({});
   const [storeErr, setStoreErr]   = useState('');
@@ -237,6 +63,7 @@ export default function CaseLoggingForm() {
   const [submitted, setSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitErr, setSubmitErr] = useState('');
+  const [escalationErr, setEscalationErr] = useState('');
   const [result, setResult]       = useState(null);
   const [noImage,   setNoImage]   = useState(false);
   const [quantity,  setQuantity]  = useState(1);
@@ -250,14 +77,13 @@ export default function CaseLoggingForm() {
   const [multipleUnits,    setMultipleUnits]    = useState(false);
   const [warrantyVendor,   setWarrantyVendor]   = useState('');
   const [showConfirm,      setShowConfirm]      = useState(false);
-  const [amcStatus,        setAmcStatus]        = useState('idle'); // idle|loading|found|not-applicable|error
   const [gensetChoice,     setGensetChoice]     = useState('');
   const [resolvedTo,       setResolvedTo]       = useState([]);
   const [resolvedCc,       setResolvedCc]       = useState([]);
+  const [escalationSource, setEscalationSource] = useState('');
   const [extraTo,          setExtraTo]          = useState('');
   const [extraCc,          setExtraCc]          = useState('');
-  const amcLookupKeyRef = useRef('');
-  const amcRequestIdRef = useRef(0);
+  const [polishing,        setPolishing]        = useState(false);
 
   const [products, setProducts]   = useState([]);
   const [natures, setNatures]     = useState([]);
@@ -281,8 +107,7 @@ export default function CaseLoggingForm() {
   formRef.current = form;
   const wfRef = useRef(wf);
   wfRef.current = wf;
-  const isPortalAmcActive = (product = formRef.current.productName) =>
-    wfRef.current.warranty === 'Under AMC' && isAmcLookupProduct(product);
+  const amcAutoFillKeyRef = useRef('');
 
   const today = new Date();
   const edc   = form.tatDays ? addDays(today, Number(form.tatDays)) : null;
@@ -306,8 +131,7 @@ export default function CaseLoggingForm() {
   }, []);
 
   // Options for the interactive workflow controls, derived from the loaded reference lists
-  const categoryOptions = [...new Set(products.map(p => p.category).filter(Boolean))].sort();
-  const sqlVendorOptions = [...new Set(products.map(p => p.vendor).filter(Boolean))].sort();
+  const { categories: categoryOptions, vendors: sqlVendorOptions } = catalogOptions(products);
 
   // Portal-derived view state for the Complaint → Vendor steps.
   const visibleNatures   = natures.filter(n =>
@@ -319,16 +143,59 @@ export default function CaseLoggingForm() {
   const isGenset         = isGensetProduct(form.productName);
   const isFireProduct    = isFireProductName(form.productName);
   const isAutoRouted     = !!autoWarranty;
-  const isAmcWebhookMode = wf.warranty === 'Under AMC' && isAmcLookupProduct(form.productName) && !isAutoRouted;
-  const isAmcManualMode  = wf.warranty === 'Under AMC' && !isAutoRouted && !isAmcWebhookMode;
-  const isBrandMode      = wf.warranty === 'Under Warranty' && !isAutoRouted;
-  const isPlainVendorMode = !!wf.warranty && !isAutoRouted && !isAmcWebhookMode && !isAmcManualMode && !isBrandMode;
+  const isAmcStoreMode  = wf.warranty === 'Under AMC' && isAmcLookupProduct(form.productName) && !isAutoRouted;
+  const isAmcManualMode = wf.warranty === 'Under AMC' && !isAutoRouted;
+  const isBrandMode     = wf.warranty === 'Under Warranty' && !isAutoRouted;
+  const isPlainVendorMode = !!wf.warranty && !isAutoRouted && !isAmcManualMode && !isBrandMode;
 
-  // "Under Warranty" uses the portal's product→brand map; AMC is filled from the
-  // store webhook, and other statuses keep the full live SQL vendor list.
+  // Store-wise AMC vendors come from the vmm_amc_vendors dataset.
+  const amcServiceType = getAmcServiceType(form.productName);
+  const storeAmcVendors = useMemo(
+    () => getStoreAmcVendors(amcRows, form.storeCode, form.productName),
+    [amcRows, form.storeCode, form.productName]
+  );
+  const storeAmcEscalationVendor = useMemo(
+    () => resolveStoreAmcVendor(amcRows, form.storeCode, form.productName, form.vendorName),
+    [amcRows, form.storeCode, form.productName, form.vendorName]
+  );
+  // Warranty master hint — only shown for Under Warranty brand mode.
+  const warrantyMasterEmail = useMemo(
+    () => (isBrandMode ? getWarrantyVendorEmail(form.vendorName) : ''),
+    [isBrandMode, form.vendorName]
+  );
+
+  // Auto-fill the store's AMC vendor once per store/product/warranty combination.
+  // The ref stops a later re-render (or a manual edit) from overwriting the agent's
+  // choice, while a store, product or warranty switch triggers a fresh fill.
+  useEffect(() => {
+    if (!isAmcStoreMode || !storeAmcVendors.length) {
+      amcAutoFillKeyRef.current = '';
+      return;
+    }
+    const key = `${form.storeCode}|${amcServiceType}|${wf.warranty}`;
+    if (amcAutoFillKeyRef.current === key) return;
+    amcAutoFillKeyRef.current = key;
+    setWf(w => ({ ...w, vendorQuery: '', vendorFreeText: '' }));
+    setForm(f => ({ ...f, vendorName: storeAmcVendors[0] }));
+  }, [isAmcStoreMode, storeAmcVendors, form.storeCode, amcServiceType, wf.warranty]);
+
+  // "Under Warranty" uses the portal's product→brand map; "Under AMC" uses the
+  // store's AMC vendor first, then the live SQL vendor list; other statuses keep
+  // the full SQL list. The search box always keeps the current selection visible
+  // so the <select> never goes blank mid-typing.
   const brandOptions    = getVendorsForProduct(form.productName);
-  const vendorOptions   = sqlVendorOptions;
-  const filteredVendors = vendorOptions.filter(v => v.toLowerCase().includes(wf.vendorQuery.toLowerCase()));
+  const filteredBrands  = brandOptions.filter(v =>
+    !wf.vendorQuery.trim() || v.toLowerCase().includes(wf.vendorQuery.toLowerCase()) || v === form.vendorName
+  );
+  // AMC products must only offer the vendor(s) mapped to that service type for
+  // this store. Mixing in the global product-vendor list let an AC complaint
+  // show Lift/Pest vendors (and vice versa). Fall back to the full list only
+  // when this store has no AMC row, so the agent can still pick/create one.
+  const vendorOptions   = (isAmcStoreMode && storeAmcVendors.length)
+    ? storeAmcVendors
+    : sqlVendorOptions;
+  const filteredVendors = vendorOptions.filter(v =>
+    !wf.vendorQuery.trim() || v.toLowerCase().includes(wf.vendorQuery.toLowerCase()) || v === form.vendorName);
 
   // One fill routine for all three search boxes — picks camelCase or snake_case
   // field names so every detail populates whatever the API returns.
@@ -460,40 +327,6 @@ export default function CaseLoggingForm() {
     }
   };
 
-  // Auto-fetch the store's AMC vendor only when the warranty is "Under AMC"
-  // (Under Warranty uses the brand map instead). The guard is cleared whenever
-  // AMC is left so switching Warranty → AMC always performs a fresh lookup.
-  useEffect(() => {
-    const product   = form.productName;
-    const storeCode = form.storeCode;
-    if (!product || !storeCode || wf.warranty !== 'Under AMC' || !isAmcLookupProduct(product)) {
-      amcLookupKeyRef.current = '';
-      amcRequestIdRef.current += 1;
-      setAmcStatus('idle');
-      return;
-    }
-    const key = `${storeCode}|${norm(product)}`;
-    if (amcLookupKeyRef.current === key) return;
-    amcLookupKeyRef.current = key;
-    const requestId = ++amcRequestIdRef.current;
-    setAmcStatus('loading');
-    vmm.getPortalAmcVendor(storeCode, product)
-      .then(res => {
-        if (requestId !== amcRequestIdRef.current || !isPortalAmcActive(product)) return;
-        if (res.found && res.vendor) {
-          setForm(f => ({ ...f, vendorName: res.vendor }));
-          setAmcStatus(res.notApplicable ? 'not-applicable' : 'found');
-        } else {
-          setForm(f => ({ ...f, vendorName: '' }));
-          setAmcStatus('error');
-        }
-      })
-      .catch(() => {
-        if (requestId !== amcRequestIdRef.current || !isPortalAmcActive(product)) return;
-        setForm(f => ({ ...f, vendorName: '' }));
-        setAmcStatus('error');
-      });
-  }, [form.productName, form.storeCode, wf.warranty]);
 
   const fetchRecentComplaints = async (storeCode) => {
     setLoadingRecent(true);
@@ -525,6 +358,7 @@ export default function CaseLoggingForm() {
           const natureName  = bufStr(c.natureofproblem || latest.natureofproblem);
           const natureMeta  = natures.find(n => norm(n.nature) === norm(natureName));
           const productMeta = products.find(p => norm(p.name) === norm(productName));
+          const category    = productMeta?.category || bufStr(latest.producttype) || '';
           // AMC, genset, fire and HO-direct products own the vendor field —
           // never seed it from the previous complaint, or a slow response can
           // overwrite the portal-routed value.
@@ -543,22 +377,32 @@ export default function CaseLoggingForm() {
             } catch { /* employee resolution is best-effort */ }
           }
 
-          setForm(f => ({
-            ...f,
-            employeeCode:      f.employeeCode      || bufStr(complaintEmployee?.code || latest.empcode) || '',
-            employeeName:      f.employeeName      || bufStr(complaintEmployee?.name || latest.empname) || '',
-            contactNumber:     f.contactNumber     || bufStr(complaintMobile) || '',
-            designation:       f.designation       || pick(complaintEmployee, 'designation') || '',
-            productName:        f.productName        || productName || '',
-            productShortName:   f.productShortName   || bufStr(c.productmodel) || '',
-            productType:        f.productType        || productMeta?.category || bufStr(latest.producttype) || '',
-            vendorName:         vendorOwned ? f.vendorName : (f.vendorName || bufStr(c.vendorname || latest.vendorname) || ''),
-            natureOfComplaint:  f.natureOfComplaint  || natureName || '',
-            complaintType:      f.complaintType      || natureMeta?.type || bufStr(c.typeofcomplaint || latest.typeofcomplaint) || '',
-            tatDays:            f.tatDays !== '' && f.tatDays != null ? f.tatDays : (natureMeta?.tatDays ?? fallbackTat),
-            productLocation:    f.productLocation    || bufStr(c.productlocation) || '',
-            remarks:            f.remarks            || bufStr(c.remarks || c.description) || '',
-          }));
+          setForm(f => {
+            const next = {
+              ...f,
+              employeeCode:      f.employeeCode      || bufStr(complaintEmployee?.code || latest.empcode) || '',
+              employeeName:      f.employeeName      || bufStr(complaintEmployee?.name || latest.empname) || '',
+              contactNumber:     f.contactNumber     || bufStr(complaintMobile) || '',
+              designation:       f.designation       || pick(complaintEmployee, 'designation') || '',
+              productName:        f.productName        || productName || '',
+              productShortName:   f.productShortName   || bufStr(c.productmodel) || '',
+              productType:        f.productType        || category || '',
+              vendorName:         vendorOwned ? f.vendorName : (f.vendorName || bufStr(c.vendorname || latest.vendorname) || ''),
+              natureOfComplaint:  f.natureOfComplaint  || natureName || '',
+              complaintType:      f.complaintType      || natureMeta?.type || bufStr(c.typeofcomplaint || latest.typeofcomplaint) || '',
+              tatDays:            f.tatDays !== '' && f.tatDays != null ? f.tatDays : (natureMeta?.tatDays ?? fallbackTat),
+              productLocation:    f.productLocation    || bufStr(c.productlocation) || '',
+              remarks:            f.remarks            || bufStr(c.remarks || c.description) || '',
+            };
+            // Portal rule: temperature nature is AC / Server Room AC only.
+            if (!showsTemperatureOption(next.productName) && isTemperatureNature(next.natureOfComplaint)) {
+              next.natureOfComplaint = '';
+              next.complaintType = '';
+              next.tatDays = '';
+            }
+            return next;
+          });
+          setWf(w => ({ ...w, category: w.category || category }));
           setAutoFillNote(`Form auto-filled from last SQL complaint ${latestNo} — please review before submitting.`);
         } catch { /* auto-fill is best-effort */ }
       }
@@ -566,14 +410,39 @@ export default function CaseLoggingForm() {
     finally { setLoadingRecent(false); }
   };
 
-  const handleNatureChange = (e) => {
-    const nature = natures.find(n => n.nature === e.target.value);
+  // New natures are saved to the master sheet immediately, so they appear in
+  // Settings, email parsing and reports. The inline list updates even if the
+  // sync service is unreachable.
+  const addCustomNature = async (nature) => {
+    const name = String(nature || '').trim();
+    if (!name) return;
+    setNatures(prev => prev.some(n => norm(n.nature) === norm(name))
+      ? prev
+      : [...prev, { nature: name, type: 'Repair', tatDays: null }]);
+    try {
+      await vmm.saveMasterRow('Nature', 'create', { nature: name, type: 'Repair', tatDays: null });
+    } catch { /* keep the value in the local list */ }
+  };
+
+  const handleNatureChange = (value) => {
+    const nature = natures.find(n => n.nature === value);
     setForm(f => ({
       ...f,
-      natureOfComplaint: e.target.value,
-      complaintType:     nature?.type    || '',
-      tatDays:           nature?.tatDays ?? '',
+      natureOfComplaint: value,
+      complaintType:     nature?.type || (value ? 'Repair' : ''),
+      tatDays:           nature ? (nature.tatDays ?? '') : (value ? 7 : ''),
     }));
+  };
+
+  const polishRemarks = async () => {
+    if (!form.remarks.trim()) return;
+    setPolishing(true);
+    try {
+      const res = await vmm.polishRemarks(form.remarks);
+      if (res?.success && res.polishedText)
+        setForm(f => ({ ...f, remarks: res.polishedText }));
+    } catch { /* keep the original text if polishing is unavailable */ }
+    finally { setPolishing(false); }
   };
 
   const validate = () => {
@@ -588,8 +457,6 @@ export default function CaseLoggingForm() {
       e.vendor = isBrandMode ? 'Select a brand (or choose None of the above)'
                : isAmcManualMode ? 'Select or enter the AMC vendor'
                : 'Enter the vendor name';
-    if (isAmcWebhookMode && amcStatus !== 'found' && amcStatus !== 'not-applicable' && !form.vendorName)
-      e.vendor = 'Enter the AMC vendor manually (store lookup unavailable)';
     if (!multipleUnits && !form.productLocation.trim())       e.productLocation = 'Product location is required';
     if (!form.remarks.trim())                                e.remarks         = 'Complaint description is required';
     if (ATTACHMENT_MANDATORY.includes(form.complaintType) && form.attachments.length === 0 && !noImage)
@@ -608,22 +475,31 @@ export default function CaseLoggingForm() {
         storeCode:  form.storeCode,
         storeEmail: form.storeEmail,
         storeName:  form.storeName,
+        clientEmail: form.smEmail || form.storeEmail || '',
+        clientName:  form.employeeName  || form.storeName  || '',
         fmEmail:    form.fmEmail,
         fmName:     form.fmName,
         vendorName: form.vendorName,
         productName: form.productName,
         storeState: form.state,
         storeCity:  form.city,
+        warrantyStatus: wf.warranty,
+        manualVendorEmail: form.vendorEmail || '',
+        amcVendorEmail:    storeAmcEscalationVendor?.email || '',
+        amcVendorName:     storeAmcEscalationVendor?.name || '',
+        amcVendorSource:   storeAmcEscalationVendor?.source || '',
       });
       setResolvedTo(resolved.toAddresses || []);
       setResolvedCc(resolved.ccAddresses || []);
-    } catch { setResolvedTo([]); setResolvedCc([]); }
+      setEscalationSource(resolved.vendorSource || '');
+    } catch { setResolvedTo([]); setResolvedCc([]); setEscalationSource(''); }
     setShowConfirm(true);
   };
 
   const doSubmit = async () => {
     setShowConfirm(false);
     setSubmitErr('');
+    setEscalationErr('');
     setSubmitting(true);
     const payload = {
       storeCode:         form.storeCode,
@@ -764,21 +640,41 @@ export default function CaseLoggingForm() {
         if (!res.success) { setSubmitErr(res.message || 'Logging failed'); setSubmitting(false); return; }
 
         const singleResult = { ...res, productLocation: singlePayload.productLocation };
+        const allResults = [singleResult];
 
         vmm.sendEscalationEmail({
-          ...emailBase,
-          vendorName: singlePayload.vendorName || '',
-          complaints: [{
-            complaintno:     res.complaintno,
-            productLocation: qty > 1 ? `${qty} units` : firstUnitLoc,
-            natureOfProblem: form.natureOfComplaint  || '',
-            edcDate:         res.edcDate,
-            description:     fullRemarks             || '',
-          }],
-        }).catch(() => {});
-
-        setResults([singleResult]);
-        setResult(singleResult);
+          storeCode:        form.storeCode,
+          storeName:        form.storeName,
+          storeEmail:       form.storeEmail       || '',
+          clientEmail:      form.smEmail || form.storeEmail || '',
+          clientName:       form.employeeName  || form.storeName  || '',
+          fmName:           form.fmName           || '',
+          fmEmail:          form.fmEmail          || '',
+          vendorName:       form.vendorName        || '',
+          productName:      form.productName       || '',
+          natureOfComplaint: form.natureOfComplaint || '',
+          warrantyStatus:   wf.warranty             || '',
+          storeState:       form.state             || '',
+          storeCity:        form.city              || '',
+          manualVendorEmail: form.vendorEmail      || '',
+          amcVendorEmail:    storeAmcEscalationVendor?.email  || '',
+          amcVendorName:     storeAmcEscalationVendor?.name   || '',
+          amcVendorSource:   storeAmcEscalationVendor?.source || '',
+          complaints: allResults.map(r => ({
+            complaintno:     r.complaintno,
+            productLocation: r.productLocation,
+            natureOfProblem: r._nature        || '',
+            edcDate:         r.edcDate,
+            description:     form.remarks     || '',
+          })),
+          extraToEmails: extraTo.split(/[;,]/).map(s => s.trim()).filter(Boolean),
+          extraCcEmails: extraCc.split(/[;,]/).map(s => s.trim()).filter(Boolean),
+        }).catch(err => {
+          console.error('Escalation email failed:', err);
+          setEscalationErr(err?.message || 'Escalation email could not be sent');
+        });
+        setResults(allResults);
+        setResult(allResults[0]);
         setSubmitted(true);
       }
     } catch (err) {
@@ -797,6 +693,7 @@ export default function CaseLoggingForm() {
     setResult(null);
     setResults([]);
     setSubmitErr('');
+    setEscalationErr('');
     setNoImage(false);
     setQuantity(1);
     setWarrantyQty(0);
@@ -807,15 +704,13 @@ export default function CaseLoggingForm() {
     setRecentComplaints([]);
     setWf(emptyWf);
     wfRef.current = emptyWf;
-    amcLookupKeyRef.current = '';
-    amcRequestIdRef.current += 1;
-    setAmcStatus('idle');
     setGensetChoice('');
     setLookupQuery('');
     setLookupMsg('');
     setAutoFillNote('');
     setExtraTo('');
     setExtraCc('');
+    setPolishing(false);
     setResolvedTo([]);
     setResolvedCc([]);
   };
@@ -866,7 +761,17 @@ export default function CaseLoggingForm() {
             <div><span>TAT</span><strong>{form.tatDays} day{form.tatDays > 1 ? 's' : ''}</strong></div>
             <div><span>Expected Closure</span><strong>{result.edcDate || (edc ? formatDate(edc) : '-')}</strong></div>
           </div>
-          <p className="escalation-note">Escalation email has been triggered automatically.</p>
+          {escalationErr ? (
+            <div className="alert-banner" style={{ marginBottom: 8 }}>
+              ⚠ Cases logged, but the escalation email failed: {escalationErr}. Use Resend Escalation from the Email Inbox.
+            </div>
+          ) : (
+            <p className="escalation-note">
+              {results.length > 1
+                ? `1 escalation email sent with all ${results.length} units.`
+                : 'Escalation email has been triggered automatically.'}
+            </p>
+          )}
           <button className="btn-primary" onClick={handleReset}>Log New Case</button>
         </div>
       </div>
@@ -934,8 +839,8 @@ export default function CaseLoggingForm() {
                 <div className="clf-recip-tags">
                   {resolvedTo.length > 0
                     ? resolvedTo.map((r, i) => (
-                        <span key={i} className="clf-recip-tag clf-recip-tag-to">
-                          {r.emailAddress.name || r.emailAddress.address}
+                        <span key={i} className="clf-recip-tag clf-recip-tag-to" title={r.emailAddress.address}>
+                          {r.emailAddress.name ? `${r.emailAddress.name} · ${r.emailAddress.address}` : r.emailAddress.address}
                         </span>
                       ))
                     : <span className="clf-recip-none">No recipient resolved — add one below</span>
@@ -948,12 +853,21 @@ export default function CaseLoggingForm() {
                 <div className="clf-recip-tags">
                   {resolvedCc.length > 0
                     ? resolvedCc.map((r, i) => (
-                        <span key={i} className="clf-recip-tag clf-recip-tag-cc">
-                          {r.emailAddress.name || r.emailAddress.address}
+                        <span key={i} className="clf-recip-tag clf-recip-tag-cc" title={r.emailAddress.address}>
+                          {r.emailAddress.name ? `${r.emailAddress.name} · ${r.emailAddress.address}` : r.emailAddress.address}
                         </span>
                       ))
                     : <span className="clf-recip-none">None</span>
                   }
+                </div>
+              </div>
+
+              <div className="clf-recip-row">
+                <span className="clf-recip-label">Route</span>
+                <div className="clf-recip-tags">
+                  <span className="clf-recip-tag">
+                    {escalationSource || (resolvedTo.length ? 'Manual / OEM vendor' : 'FM fallback')}
+                  </span>
                 </div>
               </div>
 
@@ -1163,6 +1077,33 @@ export default function CaseLoggingForm() {
               )}
 
             </div>
+
+            {/* Recent complaints for this store */}
+            {(loadingRecent || recentComplaints.length > 0) && (
+              <div className="rcl-wrap" style={{ padding: '10px 16px 12px' }}>
+                <div className="rcl-title">
+                  Recent complaints — {form.storeName || form.storeCode || ''}
+                  {recentComplaints.length > 0 && (
+                    <span className="rcl-count">{recentComplaints.length}</span>
+                  )}
+                </div>
+                {loadingRecent ? (
+                  <p className="rcl-loading">Loading…</p>
+                ) : (
+                  <div className="rcl-rows">
+                    {recentComplaints.map((c, idx) => (
+                      <div key={idx} className="rcl-row">
+                        <span className="rcl-no">{c.complaintno || `#${c.complaintid}`}</span>
+                        <span className="rcl-product" title={c.productname}>{c.productname || '—'}</span>
+                        <span className="rcl-nature" title={c.natureofproblem}>{c.natureofproblem || '—'}</span>
+                        <span className={`rcl-status rcl-s-${(c.status || 'unknown').toLowerCase().replace(/[\s/]+/g, '-')}`}>{c.status || '—'}</span>
+                        <span className="rcl-date">{c.created ? new Date(c.created).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : '—'}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -1170,7 +1111,7 @@ export default function CaseLoggingForm() {
         <div className="card workflow-card">
           <div className="wf-header">
             <h3 className="card-title">Complaint Workflow</h3>
-            <span className="wf-count">10 steps</span>
+            <span className="wf-count">9 steps</span>
           </div>
           {loadingRef && <p className="hint">Loading product and nature lists from SQL…</p>}
           {!loadingRef && refError && (
@@ -1181,87 +1122,12 @@ export default function CaseLoggingForm() {
           )}
           <div className="wf-grid">
             {COMPLAINT_STEPS.map((step, i) => (
-              <WorkflowStep key={step.name} n={i + 1} title={step.name} sub={step.sub} wide={i === 0 || i === 9}>
+              <WorkflowStep key={step.name} n={i + 1} title={step.name} sub={step.sub} wide={i === 8}>
                 {i === 0 && (
-                  <>
-                    <div className="wf-inline">
-                      <input
-                        type="text"
-                        className="wf-input"
-                        placeholder="Employee code, store code or mobile"
-                        value={lookupQuery}
-                        onChange={e => {
-                          const val = e.target.value;
-                          setLookupQuery(val);
-                          setLookupMsg('');
-                          clearTimeout(lookupTimer.current);
-                          if (val.trim().length >= 4) lookupTimer.current = setTimeout(() => runSmartLookup(val), 600);
-                        }}
-                        onKeyDown={e => e.key === 'Enter' && (e.preventDefault(), runSmartLookup(lookupQuery))}
-                      />
-                      <button type="button" className="wf-btn" onClick={() => runSmartLookup(lookupQuery)} disabled={lookupLoading}>
-                        {lookupLoading ? 'Searching…' : 'Verify'}
-                      </button>
-                    </div>
-                    {lookupMsg && (
-                      <p className={`wf-msg ${lookupMsg.startsWith('✓') ? 'ok' : 'bad'}`}>{lookupMsg}</p>
-                    )}
-                    {form.employeeName ? (
-                      <div className="wf-verified">
-                        <span className="wf-verified-dot" />
-                        <strong>{form.employeeName}</strong>
-                        <span>{form.employeeCode}</span>
-                        <span>{form.storeName || form.storeCode}</span>
-                      </div>
-                    ) : (
-                      <p className="wf-help">Your name, employee code and store details will appear here after verification.</p>
-                    )}
-                    <div className="wf-subfield">
-                      <label>Contact number</label>
-                      <input
-                        type="tel"
-                        className={`wf-input ${errors.contactNumber ? 'err' : ''}`}
-                        value={form.contactNumber}
-                        onChange={e => setForm(f => ({ ...f, contactNumber: e.target.value.replace(/\D/g, '').slice(0, 10) }))}
-                        placeholder="10-digit mobile"
-                      />
-                      {errors.contactNumber && <p className="err-msg">{errors.contactNumber}</p>}
-                    </div>
-
-                    {/* Recent complaints for this store */}
-                    {(loadingRecent || recentComplaints.length > 0) && (
-                      <div className="rcl-wrap">
-                        <div className="rcl-title">
-                          Recent complaints — {form.storeName || form.storeCode || ''}
-                          {recentComplaints.length > 0 && (
-                            <span className="rcl-count">{recentComplaints.length}</span>
-                          )}
-                        </div>
-                        {loadingRecent ? (
-                          <p className="rcl-loading">Loading…</p>
-                        ) : (
-                          <div className="rcl-rows">
-                            {recentComplaints.map((c, idx) => (
-                              <div key={idx} className="rcl-row">
-                                <span className="rcl-no">{c.complaintno || `#${c.complaintid}`}</span>
-                                <span className="rcl-product" title={c.productname}>{c.productname || '—'}</span>
-                                <span className="rcl-nature" title={c.natureofproblem}>{c.natureofproblem || '—'}</span>
-                                <span className={`rcl-status rcl-s-${(c.status || 'unknown').toLowerCase().replace(/[\s/]+/g, '-')}`}>{c.status || '—'}</span>
-                                <span className="rcl-date">{c.created ? new Date(c.created).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : '—'}</span>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </>
-                )}
-                {i === 1 && (
                   <>
                     <ProductSearch
                       products={products}
                       value={form.productName}
-                      vendorName={form.vendorName}
                       error={!!errors.productName}
                       onChange={p => {
                         const fixedVendor = getFixedVendor(p.name);
@@ -1290,13 +1156,10 @@ export default function CaseLoggingForm() {
                           vendorFreeText: '',
                           noneBrand: '',
                         };
-                        amcLookupKeyRef.current = '';
-                        amcRequestIdRef.current += 1;
                         formRef.current = { ...formRef.current, productName: p.name, vendorName };
                         wfRef.current = nextWf;
                         setWf(nextWf);
                         setGensetChoice('');
-                        setAmcStatus('idle');
                         setForm(f => {
                           const next = {
                             ...f,
@@ -1319,24 +1182,43 @@ export default function CaseLoggingForm() {
                     {errors.productName && <p className="err-msg">{errors.productName}</p>}
                   </>
                 )}
-                {i === 2 && (
-                  wf.category
-                    ? <div className="wf-input" style={{ background: '#f8fafc', color: '#374151', cursor: 'default', border: '1px solid #e2e8f0' }}>{wf.category}</div>
-                    : <div className="wf-input" style={{ background: '#f8fafc', color: '#94a3b8', cursor: 'default', border: '1px solid #e2e8f0', fontStyle: 'italic' }}>Auto-filled when product is selected</div>
-                )}
-                {i === 3 && (
+                {i === 1 && (
                   <>
-                    <select className={`wf-input ${errors.natureOfComplaint ? 'err' : ''}`} value={form.natureOfComplaint} onChange={handleNatureChange}>
-                      <option value="">— Select Nature of Complaint —</option>
-                      {visibleNatures.map(n => <option key={n.nature} value={n.nature}>{n.nature}</option>)}
-                    </select>
+                    <AddableSelect
+                      className="wf-input"
+                      value={wf.category}
+                      disabled={!!form.productName}
+                      options={categoryOptions}
+                      placeholder="— Select category —"
+                      storageKey="categories"
+                      inputPlaceholder="New category name"
+                      onChange={value => setWf(w => ({ ...w, category: value }))}
+                    />
+                    {form.productName && (
+                      <p className="wf-msg ok">✓ Auto-selected from “{form.productName}” — change the product to change the category.</p>
+                    )}
+                  </>
+                )}
+                {i === 2 && (
+                  <>
+                    <AddableSelect
+                      className="wf-input"
+                      error={!!errors.natureOfComplaint}
+                      value={form.natureOfComplaint}
+                      options={visibleNatures.map(n => n.nature)}
+                      placeholder="— Select Nature of Complaint —"
+                      storageKey="natures"
+                      inputPlaceholder="New nature of complaint"
+                      onAddValue={addCustomNature}
+                      onChange={handleNatureChange}
+                    />
                     {!showsTemperatureOption(form.productName) && (
                       <p className="wf-help">Temperature complaints are shown only for AC / Server Room AC (portal rule).</p>
                     )}
                     {errors.natureOfComplaint && <p className="err-msg">{errors.natureOfComplaint}</p>}
                   </>
                 )}
-                {i === 4 && (
+                {i === 3 && (
                   isAutoRouted ? (
                     <p className={`wf-msg ${isFixedVendor || isHoDirect ? 'ok' : ''}`}>
                       {isFixedVendor && `Portal rule — vendor ${getFixedVendor(form.productName)} auto-assigned; warranty step skipped.`}
@@ -1357,12 +1239,11 @@ export default function CaseLoggingForm() {
                         };
                         setWf(nextWf);
                         wfRef.current = nextWf;
-                        // Re-enter AMC cleanly on every switch, and clear any vendor
-                        // carried over from the previous warranty state.
-                        if (isAmcLookupProduct(form.productName) || PRODUCT_VENDORS[norm(form.productName)]) {
-                          amcLookupKeyRef.current = '';
-                          setForm(f => ({ ...f, vendorName: '' }));
-                        }
+                        // Portal buildVendorStep() resets the vendor on every
+                        // warranty switch — never keep a value from the previous
+                        // status (brand → AMC → plain text, etc.).
+                        setGensetChoice('');
+                        setForm(f => ({ ...f, vendorName: '' }));
                       }}>
                         <option value="">— Select warranty / AMC status —</option>
                         {['Under Warranty', 'Under AMC', 'Not Applicable'].map(x => <option key={x} value={x}>{x}</option>)}
@@ -1374,7 +1255,7 @@ export default function CaseLoggingForm() {
                     </>
                   )
                 )}
-                {i === 5 && (
+                {i === 4 && (
                   <div className="wf-stack">
                     {isFixedVendor && (
                       <p className="wf-msg ok">
@@ -1398,7 +1279,7 @@ export default function CaseLoggingForm() {
                           <button
                             type="button"
                             className={`wf-btn ${gensetChoice === 'other' ? 'active' : ''}`}
-                            onClick={() => { setGensetChoice('other'); setForm(f => ({ ...f, vendorName: '' })); }}
+                            onClick={() => { setGensetChoice('other'); setForm(f => ({ ...f, vendorName: 'N/A — HO Direct' })); }}
                           >
                             Other brand (HO)
                           </button>
@@ -1422,44 +1303,19 @@ export default function CaseLoggingForm() {
                         />
                       </>
                     )}
-                    {isAmcWebhookMode && (
-                      <>
-                        <p className={`wf-msg ${
-                          amcStatus === 'found' || amcStatus === 'not-applicable' ? 'ok' :
-                          amcStatus === 'error' ? 'bad' : ''
-                        }`}>
-                          {amcStatus === 'idle'            && 'Search a store to auto-fill the AMC vendor, or enter it below'}
-                          {amcStatus === 'loading'         && 'Fetching your store’s AMC vendor…'}
-                          {amcStatus === 'found'           && '✓ AMC vendor auto-filled from the store record'}
-                          {amcStatus === 'not-applicable'  && '✓ No active AMC vendor — routed to HO / Facility Manager'}
-                          {amcStatus === 'error'           && '⚠ Could not fetch AMC vendor — enter it manually below'}
-                        </p>
-                        {(amcStatus === 'found' || amcStatus === 'not-applicable') && (
-                          <div className="wf-amc-card">
-                            <span>Your AMC Vendor</span>
-                            <strong>{form.vendorName || '—'}</strong>
-                          </div>
-                        )}
-                        {(amcStatus === 'idle' || amcStatus === 'error') && (
-                          <input
-                            className={`wf-input ${errors.vendor ? 'err' : ''}`}
-                            type="text"
-                            placeholder="Enter AMC vendor manually"
-                            value={wf.vendorFreeText}
-                            onChange={e => {
-                              const v = e.target.value;
-                              setWf(w => ({ ...w, vendorFreeText: v }));
-                              setForm(f => ({ ...f, vendorName: v.trim() }));
-                            }}
-                          />
-                        )}
-                        {errors.vendor && <p className="err-msg">{errors.vendor}</p>}
-                      </>
-                    )}
                     {isAmcManualMode && (
                       <>
+                        {isAmcStoreMode && (
+                          <p className={`wf-msg ${storeAmcVendors.length ? 'ok' : ''}`}>
+                            {storeAmcVendors.length
+                              ? `✓ ${form.storeCode} · ${amcServiceType}: ${storeAmcVendors[0]} — auto-filled from the store record`
+                              : `No ${amcServiceType} vendor mapped for ${form.storeCode || 'this store'} — select below or enter manually.`}
+                          </p>
+                        )}
                         <p className="wf-help">
-                          Select the AMC vendor from the live SQL list, or type a custom vendor name.
+                          {isAmcStoreMode
+                            ? 'Auto-filled from this store’s AMC record — you can change it below or type a custom vendor name.'
+                            : 'Select the AMC vendor from the live SQL list, or type a custom vendor name.'}
                         </p>
                         <input
                           className="wf-input"
@@ -1468,20 +1324,19 @@ export default function CaseLoggingForm() {
                           value={wf.vendorQuery}
                           onChange={e => setWf(w => ({ ...w, vendorQuery: e.target.value }))}
                         />
-                        <select
-                          className={`wf-input ${errors.vendor ? 'err' : ''}`}
+                        <AddableSelect
+                          className="wf-input"
+                          error={!!errors.vendor}
                           value={form.vendorName}
-                          onChange={e => {
+                          options={filteredVendors}
+                          placeholder="— Select AMC vendor —"
+                          storageKey="vendors"
+                          inputPlaceholder="New AMC vendor name"
+                          onChange={value => {
                             setWf(w => ({ ...w, vendorFreeText: '' }));
-                            setForm(f => ({ ...f, vendorName: e.target.value }));
+                            setForm(f => ({ ...f, vendorName: value }));
                           }}
-                        >
-                          <option value="">— Select AMC vendor —</option>
-                          {filteredVendors.map(v => <option key={v} value={v}>{v}</option>)}
-                          {form.vendorName && !filteredVendors.includes(form.vendorName) && (
-                            <option value={form.vendorName}>{form.vendorName}</option>
-                          )}
-                        </select>
+                        />
                         <input
                           className="wf-input"
                           type="text"
@@ -1505,22 +1360,20 @@ export default function CaseLoggingForm() {
                           value={wf.vendorQuery}
                           onChange={e => setWf(w => ({ ...w, vendorQuery: e.target.value }))}
                         />
-                        <select
-                          className={`wf-input ${errors.vendor ? 'err' : ''}`}
+                        <AddableSelect
+                          className="wf-input"
+                          error={!!errors.vendor}
                           value={form.vendorName === 'N/A — HO Direct' ? '__none__' : form.vendorName}
-                          onChange={e => {
-                            const v = e.target.value;
+                          options={filteredBrands}
+                          extraOptions={[{ value: '__none__', label: 'None of the above (HO team will handle)' }]}
+                          placeholder="— Select brand —"
+                          storageKey="vendors"
+                          inputPlaceholder="New brand name"
+                          onChange={value => {
                             setWf(w => ({ ...w, noneBrand: '' }));
-                            setForm(f => ({ ...f, vendorName: v === '__none__' ? 'N/A — HO Direct' : v }));
+                            setForm(f => ({ ...f, vendorName: value === '__none__' ? 'N/A — HO Direct' : value }));
                           }}
-                        >
-                          <option value="">— Select brand —</option>
-                          {brandOptions.map(v => <option key={v} value={v}>{v}</option>)}
-                          <option value="__none__">None of the above (HO team will handle)</option>
-                          {form.vendorName && !brandOptions.includes(form.vendorName) && form.vendorName !== 'N/A — HO Direct' && (
-                            <option value={form.vendorName}>{form.vendorName}</option>
-                          )}
-                        </select>
+                        />
                         {form.vendorName === 'N/A — HO Direct' && (
                           <input
                             className="wf-input"
@@ -1534,22 +1387,47 @@ export default function CaseLoggingForm() {
                           {brandOptions.length} brand(s) available for {form.productName || 'this product'}
                           {!PRODUCT_VENDORS[norm(form.productName)] && ' — showing the standard warranty brand list'}
                         </p>
+                        {form.vendorName && form.vendorName !== 'N/A — HO Direct' && (
+                          warrantyMasterEmail
+                            ? <p className="wf-help wf-warranty-hint">Warranty routing → {warrantyMasterEmail}</p>
+                            : <p className="wf-help wf-warranty-hint missing">No warranty email on file — add it under AMC Vendors → Warranty Emails.</p>
+                        )}
                         {errors.vendor && <p className="err-msg">{errors.vendor}</p>}
                       </>
                     )}
                     {isPlainVendorMode && (
                       <>
-                        <p className="wf-help">Portal rule — enter the vendor/company name manually.</p>
+                        <p className="wf-help">
+                          Select the vendor from the live SQL list, or type a custom name / NA.
+                        </p>
                         <input
-                          className={`wf-input ${errors.vendor ? 'err' : ''}`}
+                          className="wf-input"
                           type="text"
-                          placeholder={wf.warranty === 'Under AMC'
-                            ? 'e.g. BlueStar Services, Carrier AMC'
-                            : 'e.g. LG, Samsung, Voltas, Daikin, or NA'}
+                          placeholder="Search vendor…"
+                          value={wf.vendorQuery}
+                          onChange={e => setWf(w => ({ ...w, vendorQuery: e.target.value }))}
+                        />
+                        <AddableSelect
+                          className="wf-input"
+                          error={!!errors.vendor}
+                          value={form.vendorName}
+                          options={filteredVendors}
+                          placeholder="— Select vendor —"
+                          storageKey="vendors"
+                          inputPlaceholder="New vendor name"
+                          onChange={value => {
+                            setWf(w => ({ ...w, vendorFreeText: '' }));
+                            setForm(f => ({ ...f, vendorName: value }));
+                          }}
+                        />
+                        <input
+                          className="wf-input"
+                          type="text"
+                          placeholder="Or enter vendor manually (or NA)"
                           value={wf.vendorFreeText}
                           onChange={e => {
                             const v = e.target.value;
-                            setWf(w => ({ ...w, vendorFreeText: v }));
+                            setWf(w => ({ ...w, vendorFreeText: v, vendorQuery: '' }));
                             setForm(f => ({ ...f, vendorName: v.trim() }));
                           }}
                         />
@@ -1559,7 +1437,7 @@ export default function CaseLoggingForm() {
                     {!wf.warranty && <p className="wf-help">Select a warranty status first.</p>}
                   </div>
                 )}
-                {i === 6 && (
+                {i === 5 && (
                   <>
                     {isAcProduct && quantity > 1 && (
                       <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, fontSize: 14, cursor: 'pointer' }}>
@@ -1582,16 +1460,59 @@ export default function CaseLoggingForm() {
                     )}
                   </>
                 )}
-                {i === 7 && (
-                  <input className="wf-input wf-file" type="file" multiple accept="image/*,.pdf" onChange={e => setForm(f => ({ ...f, attachments: Array.from(e.target.files || []) }))} />
+                {i === 6 && (
+                  <div className="wf-stack">
+                    {ATTACHMENT_MANDATORY.includes(form.complaintType) && !noImage && (
+                      <p className="wf-help">Mandatory for {form.complaintType} complaints.</p>
+                    )}
+                    {!noImage && (
+                      <>
+                        <input
+                          className={`wf-input wf-file ${errors.attachments ? 'err' : ''}`}
+                          type="file"
+                          accept=".jpg,.jpeg,.png,.pdf"
+                          multiple
+                          onChange={e => setForm(f => ({ ...f, attachments: Array.from(e.target.files || []) }))}
+                        />
+                        <p className="wf-help">Accepted: JPG, PNG, PDF</p>
+                        {form.attachments.length > 0 && (
+                          <ul className="file-list">
+                            {form.attachments.map((f, i) => <li key={i}>📎 {f.name}</li>)}
+                          </ul>
+                        )}
+                      </>
+                    )}
+                    <label className="no-image-check">
+                      <input
+                        type="checkbox"
+                        checked={noImage}
+                        onChange={e => { setNoImage(e.target.checked); setForm(f => ({ ...f, attachments: e.target.checked ? [] : f.attachments })); }}
+                      />
+                      No image available / will be shared later
+                    </label>
+                    {errors.attachments && <p className="err-msg">{errors.attachments}</p>}
+                  </div>
                 )}
-                {i === 8 && (
+                {i === 7 && (
                   <>
+                    <div className="wf-remarks-head">
+                      <span>Describe the problem</span>
+                      <button
+                        type="button"
+                        className={`btn-ai-polish ${polishing ? 'loading' : ''}`}
+                        onClick={polishRemarks}
+                        disabled={polishing || !form.remarks.trim()}
+                        title="Let AI rewrite this professionally"
+                      >
+                        {polishing ? '✦ Polishing…' : '✦ AI Polish'}
+                      </button>
+                    </div>
                     <textarea className={`wf-input ${errors.remarks ? 'err' : ''}`} rows={3} placeholder="Describe the problem…" value={form.remarks} onChange={e => setForm(f => ({ ...f, remarks: e.target.value }))} />
+                    <p className="wf-help">You can write in English or Hinglish — AI Polish will rewrite it professionally.</p>
                     {errors.remarks && <p className="err-msg">{errors.remarks}</p>}
                   </>
                 )}
-                {i === 9 && (
+                {i === 8 && (
                   <div className="wf-review">
                     {[
                       ['Type', form.complaintType],
@@ -1602,7 +1523,7 @@ export default function CaseLoggingForm() {
                       ['Vendor', form.vendorName],
                       ...(wf.noneBrand ? [['Brand info', wf.noneBrand]] : []),
                       ['Location', form.productLocation],
-                      ['Photos', form.attachments.length ? form.attachments.map(f => f.name).join(', ') : ''],
+                      ['Attachments', form.attachments.length ? form.attachments.map(f => f.name).join(', ') : ''],
                       ['Remarks', form.remarks],
                     ].map(([label, value]) => (
                       <div key={label} className="wf-review-item">
@@ -1641,42 +1562,6 @@ export default function CaseLoggingForm() {
             </div>
           </div>
         )}
-
-        {/* Attachments */}
-        <div className="card">
-          <h3 className="card-title">
-            Attachments
-            {ATTACHMENT_MANDATORY.includes(form.complaintType) && !noImage && (
-              <span className="mandatory-tag">Mandatory for {form.complaintType}</span>
-            )}
-          </h3>
-          {!noImage && (
-            <>
-              <input
-                type="file"
-                accept=".jpg,.jpeg,.png,.pdf"
-                multiple
-                onChange={e => setForm(f => ({ ...f, attachments: Array.from(e.target.files) }))}
-                className={errors.attachments ? 'err' : ''}
-              />
-              <p className="hint">Accepted: JPG, PNG, PDF</p>
-              {form.attachments.length > 0 && (
-                <ul className="file-list">
-                  {form.attachments.map((f, i) => <li key={i}>📎 {f.name}</li>)}
-                </ul>
-              )}
-            </>
-          )}
-          <label className="no-image-check">
-            <input
-              type="checkbox"
-              checked={noImage}
-              onChange={e => { setNoImage(e.target.checked); setForm(f => ({ ...f, attachments: [] })); }}
-            />
-            No image available / will be shared later
-          </label>
-          {errors.attachments && <p className="err-msg">{errors.attachments}</p>}
-        </div>
 
         {/* Number of ACs — only shown when product is AC/HVAC */}
         {isAcProduct && (
@@ -1751,15 +1636,14 @@ export default function CaseLoggingForm() {
                     </div>
                     <div className="field" style={{ marginTop: 12 }}>
                       <label>Warranty Vendor <span style={{ color: '#64748b', fontWeight: 400 }}>(manufacturer handling the claim)</span></label>
-                      <select
+                      <AddableSelect
                         value={warrantyVendor}
-                        onChange={e => setWarrantyVendor(e.target.value)}
-                      >
-                        <option value="">— Same as AMC vendor ({form.vendorName || 'none selected'}) —</option>
-                        {[...new Set(products.map(p => p.vendor).filter(Boolean))].sort().map(v => (
-                          <option key={v} value={v}>{v}</option>
-                        ))}
-                      </select>
+                        options={[...new Set(products.map(p => p.vendor).filter(Boolean))].sort()}
+                        placeholder={`— Same as AMC vendor (${form.vendorName || 'none selected'}) —`}
+                        storageKey="vendors"
+                        inputPlaceholder="New warranty vendor name"
+                        onChange={setWarrantyVendor}
+                      />
                       <p className="hint">Select the manufacturer handling the warranty claim.</p>
                     </div>
                   </>
@@ -1800,23 +1684,23 @@ export default function CaseLoggingForm() {
                           setUnitLocations(updated);
                         }}
                       />
-                      <select
+                      <AddableSelect
                         className="unit-loc-input"
                         style={{ marginTop: 6 }}
                         value={unitNatures[i] !== undefined ? unitNatures[i] : ''}
-                        onChange={e => {
+                        options={natures.map(n => n.nature)}
+                        placeholder={`— Same as main: ${form.natureOfComplaint || 'none selected'} —`}
+                        storageKey="natures"
+                        inputPlaceholder="New nature of complaint"
+                        onAddValue={addCustomNature}
+                        onChange={value => {
                           const updated = Array.from({ length: quantity }, (_, j) =>
                             unitNatures[j] !== undefined ? unitNatures[j] : ''
                           );
-                          updated[i] = e.target.value;
+                          updated[i] = value;
                           setUnitNatures(updated);
                         }}
-                      >
-                        <option value="">— Same as main: {form.natureOfComplaint || 'none selected'} —</option>
-                        {natures.map(n => (
-                          <option key={n.nature} value={n.nature}>{n.nature}</option>
-                        ))}
-                      </select>
+                      />
                     </div>
                   ))}
                 </div>

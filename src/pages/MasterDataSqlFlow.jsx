@@ -61,7 +61,7 @@ const NODES = [
     id: 'sql', type: 'step', position: { x: 0, y: 140 },
     data: {
       icon: '🗄️', label: 'MySQL via PHP API', tone: 'green',
-      detail: 'vmm.openmindservices.in/webhook — already the core DB API', done: true,
+      detail: 'crmvmm.openmindservices.in/webhook — already the core DB API', done: true,
     },
   },
   {
