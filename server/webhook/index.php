@@ -676,7 +676,7 @@ try {
         }
 
         $mcResults = [];
-        $MC_MAX_ATTEMPTS = 2;
+        $MC_MAX_ATTEMPTS = 4;
 
         foreach ($mcByPhone as $mcPhone => $mcCalls) {
             $streakStart = null;
@@ -706,10 +706,11 @@ try {
 
             $rawPhone = (string)$streakStart['phone'];
             $outPhone = strlen($rawPhone) < 10 ? ('+91' . $rawPhone) : $rawPhone;
+            $stage = min($attempts + 1, 4);
 
             $mcResults[] = [
                 'phone'       => $outPhone,
-                'stage'       => $attempts >= 1 ? 2 : 1,
+                'stage'       => $stage,
                 'missedSince' => $streakStart['started_at'],
                 'contactName' => $streakStart['contact_name'] ?? '',
             ];
