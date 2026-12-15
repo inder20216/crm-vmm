@@ -99,9 +99,9 @@ try {
         ok(['natures' => $r]);
 
     case 'vmm-sp-delay-reasons':
-        $r = rows($db, "SELECT id, name, tat FROM {$px}delayreasons WHERE is_deleted='No' ORDER BY name");
-        $subTbl = row($db, "SHOW TABLES LIKE '{$px}subdelayreasons'");
-        $s = $subTbl ? rows($db, "SELECT id, reasonid, name FROM {$px}subdelayreasons WHERE is_deleted='No' ORDER BY name") : [];
+        // All delay reasons live in vmm_delayreasons: pid=0 = top-level, pid>0 = sub-reason of that parent.
+        $r = rows($db, "SELECT id, name, tat FROM {$px}delayreasons WHERE pid=0 AND is_deleted='No' ORDER BY name");
+        $s = rows($db, "SELECT id, pid AS reasonid, name FROM {$px}delayreasons WHERE pid>0 AND is_deleted='No' ORDER BY name");
         ok(['reasons' => $r, 'subReasons' => $s]);
 
     case 'vmm-master-data':
@@ -112,8 +112,8 @@ try {
             " . (in_array('tat_days', $npF, true) ? 'tat_days' : "NULL as tat_days") . "
             FROM {$px}natureofproblem WHERE is_deleted='No' ORDER BY name");
         $complaintTypes = array_values(array_unique(array_filter(array_map(fn($n) => $n['type'], $natures))));
-        $dr = rows($db, "SELECT id, name, tat FROM {$px}delayreasons WHERE is_deleted='No' ORDER BY name");
-        $sub = rows($db, "SELECT id, reasonid, name FROM {$px}subdelayreasons WHERE is_deleted='No' ORDER BY name");
+        $dr = rows($db, "SELECT id, name, tat FROM {$px}delayreasons WHERE pid=0 AND is_deleted='No' ORDER BY name");
+        $sub = rows($db, "SELECT id, pid AS reasonid, name FROM {$px}delayreasons WHERE pid>0 AND is_deleted='No' ORDER BY name");
         $grouped = [];
         foreach ($dr as $main) {
             $subs = array_values(array_filter($sub, fn($x) => (int)$x['reasonid'] === (int)$main['id']));
@@ -734,6 +734,181 @@ try {
                 VALUES ('$clPhone','$clAgentId','$clAgentName',NOW())
                 ON DUPLICATE KEY UPDATE agent_id='$clAgentId', agent_name='$clAgentName', claimed_at=NOW()");
         ok(['claimed' => true]);
+
+    // ── Call Logs — paginated list with filters ──────────────────────────────────
+    case 'vmm-call-logs':
+        // Ensure optional columns exist (added after initial table creation)
+        $ensureCallCols = [
+            'recording_url' => 'TEXT',
+            'source'        => "VARCHAR(20) DEFAULT 'widget'",
+            'called_number' => 'VARCHAR(30)',
+        ];
+        foreach ($ensureCallCols as $colName => $colDef) {
+            $colExists = row($db, "SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.COLUMNS
+                WHERE TABLE_SCHEMA='vmmdb' AND TABLE_NAME='vmm_call_logs' AND COLUMN_NAME='$colName'");
+            if (!($colExists['cnt'] ?? 0)) {
+                q($db, "ALTER TABLE vmmdb.vmm_call_logs ADD COLUMN $colName $colDef");
+            }
+        }
+
+        $clFrom   = e($db, $_GET['from']        ?? '');
+        $clTo     = e($db, $_GET['to']          ?? '');
+        $clDir    = e($db, $_GET['direction']   ?? '');
+        $clDisp   = e($db, $_GET['disposition'] ?? '');
+        $clQ      = e($db, $_GET['q']           ?? '');
+        $clOffset = max(0,   (int)($_GET['offset'] ?? 0));
+        $clLimit  = min(100, max(1, (int)($_GET['limit'] ?? 50)));
+
+        $clWhere = ['1=1'];
+        if ($clFrom) $clWhere[] = "DATE(started_at) >= '$clFrom'";
+        if ($clTo)   $clWhere[] = "DATE(started_at) <= '$clTo'";
+        if ($clDir)  $clWhere[] = "direction = '$clDir'";
+        if ($clDisp === 'answered') $clWhere[] = "disposition LIKE '%answer%'";
+        elseif ($clDisp === 'missed') $clWhere[] = "disposition NOT LIKE '%answer%'";
+        if ($clQ)    $clWhere[] = "(phone LIKE '%$clQ%' OR agent_email LIKE '%$clQ%' OR call_txn_id LIKE '%$clQ%')";
+        $clWh = implode(' AND ', $clWhere);
+
+        $clTotal = (int)(row($db, "SELECT COUNT(*) AS cnt FROM vmmdb.vmm_call_logs WHERE $clWh")['cnt'] ?? 0);
+        $clLogs  = rows($db, "SELECT id, call_txn_id, direction, phone, called_number,
+                                      agent_email, disposition, duration_seconds,
+                                      started_at, ended_at, recording_url, source
+                               FROM vmmdb.vmm_call_logs
+                               WHERE $clWh
+                               ORDER BY started_at DESC
+                               LIMIT $clLimit OFFSET $clOffset");
+        ok(['logs' => $clLogs, 'total' => $clTotal]);
+
+    // ── Call Stats — summary tiles ────────────────────────────────────────────
+    case 'vmm-call-stats':
+        $csFrom  = e($db, $_GET['from'] ?? '');
+        $csTo    = e($db, $_GET['to']   ?? '');
+        $csWhere = ['1=1'];
+        if ($csFrom) $csWhere[] = "DATE(started_at) >= '$csFrom'";
+        if ($csTo)   $csWhere[] = "DATE(started_at) <= '$csTo'";
+        $csWh = implode(' AND ', $csWhere);
+
+        $cs = row($db, "SELECT
+            COUNT(*) AS total,
+            SUM(direction='inbound')   AS inbound,
+            SUM(direction='outbound')  AS outbound,
+            SUM(disposition LIKE '%answer%') AS answered,
+            SUM(disposition NOT LIKE '%answer%' OR disposition='' OR disposition IS NULL) AS missed,
+            ROUND(AVG(CASE WHEN disposition LIKE '%answer%' AND duration_seconds > 0 THEN duration_seconds END)) AS avg_duration
+            FROM vmmdb.vmm_call_logs WHERE $csWh");
+        if ($cs) {
+            $cs['total']        = (int)($cs['total']    ?? 0);
+            $cs['inbound']      = (int)($cs['inbound']  ?? 0);
+            $cs['outbound']     = (int)($cs['outbound'] ?? 0);
+            $cs['answered']     = (int)($cs['answered'] ?? 0);
+            $cs['missed']       = (int)($cs['missed']   ?? 0);
+            $cs['avg_duration'] = (int)round((float)($cs['avg_duration'] ?? 0));
+        }
+        ok(['stats' => $cs ?: null]);
+
+    // ── SparkTG Webhook — SparkTG POSTs each call here immediately after it ends ──
+    // Webhook URL to register in SparkTG portal:
+    //   https://crmvmm.openmindservices.in/webhook/vmm-sparktg-event?token=vmm2024
+    // Token should also be set in dbconfig.php as: define('SPARKTG_WEBHOOK_TOKEN', 'vmm2024');
+    // This is a server-to-server call — no browser/CORS involved.
+    case 'vmm-sparktg-event':
+        $wToken = defined('SPARKTG_WEBHOOK_TOKEN') ? constant('SPARKTG_WEBHOOK_TOKEN') : 'vmm2024';
+        if ($wToken && ($_GET['token'] ?? '') !== $wToken) {
+            http_response_code(401); echo json_encode(['error' => 'Bad token']); exit;
+        }
+        // Merge GET params + POST body — SparkTG may send data in either
+        $wp = array_merge($_GET, is_array($body) ? $body : []);
+        unset($wp['token']);
+
+        // Normalize SparkTG field names.
+        // Webhook confirmed fields (from Lots CRM live test 2026-11-20):
+        //   callid, customer-number, call-type (incoming/outgoing), disposition (answered/missed),
+        //   call-duration, start-time, end-time (IST wall-clock), recording-url, virtual-number, agent-number
+        function wPick($r, $keys) {
+            foreach ($keys as $k) {
+                if (isset($r[$k]) && $r[$k] !== '' && $r[$k] !== null) return (string)$r[$k];
+            }
+            return '';
+        }
+        $wTxnId  = wPick($wp, ['callid','xnid','call_id','callId','id','callTxnId']);
+        $wPhone  = wPick($wp, ['customer-number','customer_number','cli','caller','caller_number','phone','number','from','src','msisdn']);
+        $wDir    = wPick($wp, ['call-type','call_type','call_direction','direction','type']);
+        $wDisp   = wPick($wp, ['disposition','call_status','status','hangup_cause']);
+        $wDur    = wPick($wp, ['call-duration','call_duration','duration','billsec','talk_time','talkTime']);
+        $wStart  = wPick($wp, ['start-time','start_time','startTime','call_start','time','createdAt','created_at']);
+        $wEnd    = wPick($wp, ['end-time','end_time','endTime','call_end']);
+        $wRec    = wPick($wp, ['recording-url','recording_url','recordingUrl','recording','recording_link','file']);
+        $wAgent  = wPick($wp, ['agent-number','agent_number','agent_name','agentName','receivedBy','agent','agent_id']);
+        $wVirtual= wPick($wp, ['virtual-number','virtual_number','did','calledNumber','called_number']);
+
+        if (!$wTxnId) ok(['skipped' => 'no call id in payload']);
+
+        // "incoming" → "inbound", "outgoing" → "outbound"
+        $wDirN = preg_match('/^out/i', $wDir) ? 'outbound' : 'inbound';
+
+        // SparkTG timestamps are IST wall-clock without timezone ("2026-11-20 14:36:29")
+        $parseIst = function($v) {
+            if (!$v) return date('Y-m-d H:i:s');
+            $v = trim(str_replace('T', ' ', (string)$v));
+            if (preg_match('/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?)/', $v, $m)) return $m[1];
+            return date('Y-m-d H:i:s');
+        };
+        $wStartN = $parseIst($wStart);
+        $wEndN   = $wEnd ? $parseIst($wEnd) : date('Y-m-d H:i:s');
+        $wDurI   = (int)$wDur;
+
+        $wTxnE   = e($db, $wTxnId);
+        $wPhoneE = e($db, $wPhone);
+        $wDispE  = e($db, $wDisp);
+        $wRecE   = e($db, $wRec);
+        $wAgentE = e($db, $wAgent);
+        $wVirtE  = e($db, $wVirtual);
+
+        // Add columns if not already present (once-per-call overhead is acceptable here)
+        ensureCols($db, 'vmm_call_logs', [
+            'recording_url'  => "VARCHAR(500) DEFAULT NULL",
+            'source'         => "VARCHAR(20) DEFAULT 'widget'",
+            'called_number'  => "VARCHAR(30) DEFAULT NULL",
+        ]);
+
+        // Upsert: dialer widget may have already created a 'pending' row for this call ID
+        $wExist = row($db, "SELECT id FROM vmmdb.vmm_call_logs WHERE call_txn_id='$wTxnE' LIMIT 1");
+        if ($wExist) {
+            $wRecSql = $wRecE ? "recording_url='$wRecE'," : '';
+            q($db, "UPDATE vmmdb.vmm_call_logs SET
+                        status='enriched', disposition='$wDispE',
+                        duration_seconds=$wDurI, ended_at='$wEndN',
+                        {$wRecSql}source='webhook'
+                    WHERE call_txn_id='$wTxnE'");
+        } else {
+            q($db, "INSERT INTO vmmdb.vmm_call_logs
+                        (call_txn_id, direction, phone, agent_email, status,
+                         disposition, duration_seconds, started_at, ended_at,
+                         recording_url, source, called_number)
+                    VALUES
+                        ('$wTxnE','$wDirN','$wPhoneE','','enriched',
+                         '$wDispE',$wDurI,'$wStartN','$wEndN',
+                         '$wRecE','webhook','$wVirtE')");
+        }
+
+        ok(['received' => $wTxnId, 'direction' => $wDirN, 'disposition' => $wDisp]);
+
+    // ── SparkTG Status — verify webhook is live (call from browser or Postman) ──
+    case 'vmm-sparktg-status':
+        $wsConfigured = defined('SPARKTG_ACCOUNT_ID') && constant('SPARKTG_ACCOUNT_ID');
+        $wsTokenSet   = defined('SPARKTG_WEBHOOK_TOKEN');
+        $wsRecent = tableExistsIn($db, 'vmmdb', 'vmm_call_logs')
+            ? rows($db, "SELECT call_txn_id, direction, phone, disposition,
+                                duration_seconds, started_at, ended_at, source
+                         FROM vmmdb.vmm_call_logs
+                         WHERE source='webhook'
+                         ORDER BY started_at DESC LIMIT 10")
+            : [];
+        ok([
+            'sparktgConfigured' => (bool)$wsConfigured,
+            'webhookTokenSet'   => (bool)$wsTokenSet,
+            'webhookUrl'        => 'https://crmvmm.openmindservices.in/webhook/vmm-sparktg-event?token=vmm2024',
+            'recentWebhookCalls'=> $wsRecent,
+        ]);
 
     case 'vmm-sp-vendors':
         $r = rows($db, "SELECT id, name FROM {$px}vendors WHERE is_deleted='No' AND status='1' ORDER BY name");

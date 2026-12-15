@@ -339,4 +339,8 @@ export const vmm = {
   getMissedCalls:    ()     => get(PHP,  'vmm-missed-calls').then(r => r.calls || []),
   getMissedCallClaims: ()   => get(PHP,  'vmm-missed-call-claims').then(r => r.claims || []),
   claimMissedCall: (data)   => post(PHP, 'vmm-claim-missed-call', data),
+
+  // ── Call Logs page ───────────────────────────────────────────────────────
+  getCallLogs:  (params = {}) => get(PHP, 'vmm-call-logs',  params),
+  getCallStats: (params = {}) => get(PHP, 'vmm-call-stats', params),
 };

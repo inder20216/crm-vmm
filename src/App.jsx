@@ -45,6 +45,7 @@ import EmailFlow           from './pages/EmailFlow';
 import MasterDataSqlFlow   from './pages/MasterDataSqlFlow';
 import FollowUpFlow        from './pages/FollowUpFlow';
 import NtrFlow             from './pages/NtrFlow';
+import CallLogs            from './pages/CallLogs';
 import DialerPanel         from './components/DialerPanel';
 import MissedCallsWidget  from './components/MissedCallsWidget';
 import './App.css';
@@ -170,6 +171,7 @@ export default function App() {
               <Route path="/followup-flow"    element={<RoleRoute adminOnly><FollowUpFlow /></RoleRoute>} />
               <Route path="/bulk-close"       element={<RoleRoute adminOnly><BulkClose /></RoleRoute>} />
               <Route path="/amc-vendors"      element={<RoleRoute adminOnly><AmcVendors /></RoleRoute>} />
+              <Route path="/call-logs"        element={<RoleRoute adminOnly><CallLogs /></RoleRoute>} />
               <Route path="/reports"          element={<RoleRoute adminOnly><Reports /></RoleRoute>} />
               <Route path="/users"            element={<RoleRoute adminOnly><UserManagement /></RoleRoute>} />
               <Route path="/vendors"          element={<RoleRoute adminOnly><VendorManagement /></RoleRoute>} />
