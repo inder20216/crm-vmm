@@ -99,7 +99,7 @@ async function post(base, path, body) {
 // it deliberately ignores `pending` call-log rows. Computing from the live
 // call-log feed keeps Recent Missed / 2nd / 3rd / 4th in sync in the meantime.
 const MISSED_LOOKBACK_MS = 15 * 86400000;
-const MISSED_LOG_CACHE_MS = 20000;
+const MISSED_LOG_CACHE_MS = 10000;
 let missedLogCache = { at: 0, logs: [] };
 
 function missedPhoneKey(phone) {
@@ -416,7 +416,8 @@ export const vmm = {
 
   // ── Missed Calls — Recent Missed / 2nd Round ─────────────────────────────
   callEvent:         (data) => post(PHP, 'vmm-call-event',         data),
-  getMissedCalls:    async () => {
+  getMissedCalls:    async (force = false) => {
+    if (force) missedLogCache = { at: 0, logs: [] };
     const [apiRes, logs] = await Promise.all([
       get(PHP, 'vmm-missed-calls').catch(() => ({ calls: [] })),
       getMissedCallLogs().catch(() => []),

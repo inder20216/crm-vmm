@@ -4,7 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import './MissedCallsWidget.css';
 
 const STAGE_LABEL   = { 1: 'Recent Missed', 2: '2nd Round', 3: '3rd Round', 4: '4th Round' };
-const POLL_MS       = 30000;
+const POLL_MS       = 15000;
 const SKIP_MS       = 3 * 60 * 1000;
 
 function fmtSince(dt) {
@@ -29,9 +29,9 @@ export default function MissedCallsWidget() {
   const [refreshing,     setRefreshing]     = useState(false);
   const recentlyDialed = useRef(new Map());
 
-  const refresh = useCallback(() => {
+  const refresh = useCallback((force = false) => {
     return Promise.all([
-      vmm.getMissedCalls(),
+      vmm.getMissedCalls(force),
       vmm.getMissedCallClaims(),
     ]).then(([calls, claims]) => {
       setCalls(calls);
@@ -44,15 +44,39 @@ export default function MissedCallsWidget() {
 
   const handleManualRefresh = () => {
     setRefreshing(true);
-    refresh().finally(() => setRefreshing(false));
+    refresh(true).finally(() => setRefreshing(false));
   };
 
   useEffect(() => {
     refresh();
-    const id = setInterval(() => {
+    const pollId = setInterval(() => {
       if (document.visibilityState === 'visible') refresh();
     }, POLL_MS);
-    return () => clearInterval(id);
+
+    // Refresh as soon as a callback ends/fails, without clobbering FollowUp's
+    // global __vmmOnCall* callbacks — DialerPanel broadcasts a DOM event instead.
+    let refreshTimer = null;
+    const scheduleRefresh = () => {
+      clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => { refreshTimer = null; refresh(true); }, 1200);
+    };
+    const onCallEvent = (ev) => {
+      if (ev.detail?.type === 'ended' || ev.detail?.type === 'failed') scheduleRefresh();
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') refresh(true);
+    };
+    window.addEventListener('vmm-call-event', onCallEvent);
+    window.addEventListener('focus', onVisible);
+    document.addEventListener('visibilitychange', onVisible);
+
+    return () => {
+      clearInterval(pollId);
+      clearTimeout(refreshTimer);
+      window.removeEventListener('vmm-call-event', onCallEvent);
+      window.removeEventListener('focus', onVisible);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [refresh]);
 
   const isRecentlyDialed = (phone) => {
@@ -135,7 +159,13 @@ export default function MissedCallsWidget() {
         <button type="button" onClick={() => setRoundsOpen(v => !v)} title="Open" style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: 14, padding: '0 4px', color: '#64748b' }}>{roundsOpen ? '▲' : '▾'}</button>
         {roundsOpen && (
           <div className="mc-list" style={{ position: 'absolute', top: '100%', right: 0, minWidth: 300 }}>
-            <div className="mc-list-head"><span>Follow-up rounds</span><button type="button" onClick={() => setRoundsOpen(false)} className="mc-list-close">✕</button></div>
+            <div className="mc-list-head">
+              <span>Follow-up rounds</span>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <button type="button" onClick={handleManualRefresh} disabled={refreshing} title="Refresh rounds" style={{ background: 'none', border: 'none', cursor: refreshing ? 'default' : 'pointer', color: '#64748b', fontSize: 13, animation: refreshing ? 'mc-spin 0.8s linear infinite' : 'none' }}>⟳</button>
+                <button type="button" onClick={() => setRoundsOpen(false)} className="mc-list-close">✕</button>
+              </span>
+            </div>
             {[2,3,4].map(stage => {
               const list = stage === 2 ? stage2List : stage === 3 ? stage3List : stage4List;
               const isOpen = stage === 2 ? list2Open : stage === 3 ? list3Open : list4Open;

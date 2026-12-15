@@ -41,6 +41,12 @@ export default function DialerPanel() {
     iframeRef.current?.contentWindow?.postMessage({ event, data }, '*');
   }, []);
 
+  // Broadcast call lifecycle inside the app so widgets such as missed-call
+  // rounds can refresh immediately without overwriting FollowUp's callbacks.
+  const emitCallEvent = useCallback((type, detail = {}) => {
+    window.dispatchEvent(new CustomEvent('vmm-call-event', { detail: { type, ...detail } }));
+  }, []);
+
   useEffect(() => {
     const onMessage = (ev) => {
       const msg = ev.data;
@@ -72,6 +78,7 @@ export default function DialerPanel() {
           activeCallId.current = callId;
           setCallState({ phone, callId, direction, ended: false });
           setOpen(true);
+          emitCallEvent('started', { callId, phone, direction });
           if (isOutbound && callId) window.__vmmOnCallStarted?.(callId, phone);
           // Log call start for missed-calls tracking (mirrors PSRI's call_log_upsert)
           if (callId) {
@@ -96,6 +103,7 @@ export default function DialerPanel() {
           const endedCallId = activeCallId.current;
           activeCallId.current = null;
           setCallState(prev => prev ? { ...prev, ended: true } : null);
+          emitCallEvent('ended', { callId: endedCallId });
           if (lastCallDirection.current === 'outbound') window.__vmmOnCallEnded?.();
           // Log call end so PHP can enrich with SparkTG disposition + duration
           if (endedCallId) {
@@ -114,6 +122,7 @@ export default function DialerPanel() {
         case 'call_failed':
         case 'no_answer':
         case 'missed':
+          emitCallEvent('failed', { direction: lastCallDirection.current });
           if (lastCallDirection.current === 'outbound') window.__vmmOnCallFailed?.();
           break;
 
@@ -122,7 +131,7 @@ export default function DialerPanel() {
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [sendToWidget, currentUser?.email]);
+  }, [sendToWidget, emitCallEvent, currentUser?.email]);
 
   const handleDial = useCallback((numberToDial) => {
     const raw = (numberToDial || '').replace(/\D/g, '');
