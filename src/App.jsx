@@ -1,4 +1,4 @@
-import { useEffect, useState, Component } from 'react';
+import { useEffect, useState, Component, lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { useIsAuthenticated, useMsal } from '@azure/msal-react';
 import { loginRequest } from './auth/msalConfig';
@@ -33,27 +33,28 @@ class ErrorBoundary extends Component {
 export { ErrorBoundary };
 import { setWarrantyVendorRemoteRows } from './data/warrantyVendors';
 import Sidebar from './components/Layout/Sidebar';
-import Dashboard from './pages/Dashboard';
-import CaseLoggingForm from './components/CaseLogging/CaseLoggingForm';
-import SearchComplaints from './pages/SearchComplaints';
-import EmailComplaints    from './pages/EmailComplaints';
-import NtrRequests        from './pages/NtrRequests';
-import ComplaintDetail    from './pages/ComplaintDetail';
-import Reports             from './pages/Reports';
-import AmcVendors          from './pages/AmcVendors';
-import FollowUp            from './pages/FollowUp';
-import BulkClose           from './pages/BulkClose';
-import UserManagement      from './pages/UserManagement';
-import VendorManagement    from './pages/VendorManagement';
-import Settings            from './pages/Settings';
-import FlowDiagram         from './pages/FlowDiagram';
-import EmailFlow           from './pages/EmailFlow';
-import MasterDataSqlFlow   from './pages/MasterDataSqlFlow';
-import FollowUpFlow        from './pages/FollowUpFlow';
-import NtrFlow             from './pages/NtrFlow';
-import CallLogs            from './pages/CallLogs';
-import DialerPanel         from './components/DialerPanel';
+import DialerPanel        from './components/DialerPanel';
 import MissedCallsWidget  from './components/MissedCallsWidget';
+
+const Dashboard        = lazy(() => import('./pages/Dashboard'));
+const CaseLoggingForm  = lazy(() => import('./components/CaseLogging/CaseLoggingForm'));
+const SearchComplaints = lazy(() => import('./pages/SearchComplaints'));
+const EmailComplaints  = lazy(() => import('./pages/EmailComplaints'));
+const NtrRequests      = lazy(() => import('./pages/NtrRequests'));
+const ComplaintDetail  = lazy(() => import('./pages/ComplaintDetail'));
+const Reports          = lazy(() => import('./pages/Reports'));
+const AmcVendors       = lazy(() => import('./pages/AmcVendors'));
+const FollowUp         = lazy(() => import('./pages/FollowUp'));
+const BulkClose        = lazy(() => import('./pages/BulkClose'));
+const UserManagement   = lazy(() => import('./pages/UserManagement'));
+const VendorManagement = lazy(() => import('./pages/VendorManagement'));
+const Settings         = lazy(() => import('./pages/Settings'));
+const FlowDiagram      = lazy(() => import('./pages/FlowDiagram'));
+const EmailFlow        = lazy(() => import('./pages/EmailFlow'));
+const MasterDataSqlFlow= lazy(() => import('./pages/MasterDataSqlFlow'));
+const FollowUpFlow     = lazy(() => import('./pages/FollowUpFlow'));
+const NtrFlow          = lazy(() => import('./pages/NtrFlow'));
+const CallLogs         = lazy(() => import('./pages/CallLogs'));
 import './App.css';
 
 function LoginScreen({ onLogin, loading }) {
@@ -204,6 +205,7 @@ export default function App() {
             </div>
           </header>
           <main className="app-main">
+            <Suspense fallback={<div style={{ padding: 40, color: '#7c3aed', fontFamily: 'sans-serif', fontSize: 13 }}>Loading…</div>}>
             <Routes>
               {/* Agent-accessible routes */}
               <Route path="/complaints/email"  element={<EmailComplaints />} />
@@ -231,6 +233,7 @@ export default function App() {
               {/* Fallback — send agents straight to inbox */}
               <Route path="*" element={<Navigate to={isAdmin ? '/' : '/complaints/email'} replace />} />
             </Routes>
+            </Suspense>
           </main>
         </div>
         <ErrorBoundary silent><DialerPanel /></ErrorBoundary>
