@@ -114,6 +114,7 @@ export default function SearchComplaints() {
           />
           <select className="sc-select" value={statusF} onChange={e => setStatusF(e.target.value)}>
             <option value="">Status — All</option>
+            <option value="Open">Open (Pending)</option>
             <option value="Pending">Pending (Not Closed)</option>
             <option value="Resolved">Resolved (Closed)</option>
           </select>

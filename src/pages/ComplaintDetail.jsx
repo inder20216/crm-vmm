@@ -185,25 +185,50 @@ export default function ComplaintDetail() {
   const emailRefDefault = (cmp) => cmp?.sourceofcsubject ? `Re: ${cmp.sourceofcsubject}` : '';
 
   useEffect(() => {
-    vmm.getComplaintDetail(id)
-      .then(res => {
-        if (res.success) {
-          const raw = cleanObj(res.complaint);
-          const complaint = { ...raw, edc: raw.closuredate || raw.edc || '' };
-          setData({
-            ...res,
-            complaint,
-            logs: (res.logs || []).map(l => ({ ...l, remarks: bufStr(l.remarks), status: bufStr(l.status) })),
-            escalations: (res.escalations || []).map(e => ({ ...e, ticketno: bufStr(e.ticketno) })),
-          });
-          if (isEmailSourced(complaint)) {
-            setUpdSrc('Email Reply');
-            setUpdEmailRef(emailRefDefault(complaint));
-          }
-        } else setError(res.message || 'Complaint not found.');
-      })
-      .catch(() => setError('Could not load complaint details. Please try again.'))
-      .finally(() => setLoading(false));
+    ;(async () => {
+      const detailRes = await vmm.getComplaintDetail(id);
+      if (!detailRes.success) {
+        setError(detailRes.message || 'Complaint not found.');
+        setLoading(false);
+        return;
+      }
+      const raw = cleanObj(detailRes.complaint);
+      const complaint = { ...raw, edc: raw.closuredate || raw.edc || '' };
+      // Resolve employee fields from the mobile number so UI always shows
+      // the registered employee code/name even if the complaint was entered
+      // with a manually-typed mobile number that may differ from the master.
+      let resolvedEmployee = null;
+      const complaintMobile = bufStr(complaint.empmobileno);
+      if (complaintMobile) {
+        try {
+          const er = await vmm.lookupEmployeeByMobile(complaintMobile);
+          resolvedEmployee = er?.employee || null;
+        } catch { /* employee resolution is best-effort */ }
+      }
+      setData({
+        ...detailRes,
+        complaint,
+        logs: (detailRes.logs || []).map(l => ({ ...l, remarks: bufStr(l.remarks), status: bufStr(l.status) })),
+        escalations: (detailRes.escalations || []).map(e => ({ ...e, ticketno: bufStr(e.ticketno) })),
+      });
+      // Override employee fields with resolved master data when available
+      if (resolvedEmployee) {
+        setData(prev => ({
+          ...prev,
+          complaint: {
+            ...prev.complaint,
+            empcode: resolvedEmployee.code || prev.complaint.empcode,
+            empname: resolvedEmployee.name || prev.complaint.empname,
+            empmobileno: resolvedEmployee.mobileno || prev.complaint.empmobileno,
+          },
+        }));
+      }
+      if (isEmailSourced(complaint)) {
+        setUpdSrc('Email Reply');
+        setUpdEmailRef(emailRefDefault(complaint));
+      }
+      setLoading(false);
+    })().catch(() => setError('Could not load complaint details. Please try again.'));
   }, [id]);
 
   const refreshData = () => {
@@ -862,23 +887,25 @@ export default function ComplaintDetail() {
                           vmm.searchSentEmail(c.complaintno, logDate).then(result => {
                             if (result?.found) {
                               setEscPrevMsg(result);
-                              // Use vendor email from complaint data — result.to is the received copy's TO (helpdesk mailbox), not the vendor
-                              setEscToEmail(vi.ve || '');
-                              setEscCc(c.fmemail || '');
+                              // Auto-add FM email to TO, vendor email as CC — users can edit both fields
+                              setEscToEmail(c.fmemail || vi.ve || '');
+                              setEscCc(vi.ve || '');
                               setEscSubject(`Re: ${result.subject}`);
                             } else {
                               setEscPrevMsg(null);
-                              setEscToEmail(vi.ve || '');
-                              setEscCc(c.fmemail || '');
+                              // For new escalation: auto-add FM email to TO, keep CC with vendor
+                              setEscToEmail(c.fmemail || vi.ve || '');
+                              setEscCc(vi.ve || '');
                               setEscSubject(_defSubj);
                             }
                             setEscBody(_defaultBody);
                             setEscEmailMode('reply');
                           }).catch(() => {
                             setEscPrevMsg(null);
-                            setEscToEmail(vi.ve || '');
-                            setEscCc(c.fmemail || '');
-                            setEscSubject(_defSubj);
+                            // On error: auto-add FM email to TO, keep CC with vendor
+                            setEscToEmail(c.fmemail || vi.ve || '');
+                            setEscCc(vi.ve || '');
+                            setEscSubject(result?.found ? `Re: ${result.subject}` : _defSubj);
                             setEscBody(_defaultBody);
                             setEscEmailMode('reply');
                           });

@@ -405,10 +405,16 @@ export default function CaseLoggingForm() {
     }
     if (!employee && !store) return false;
 
-    const employeeStore = pick(employee, 'storeCode', 'storecode');
-    applyDetails(employee, employeeStore ? null : store);
-    const storeCode = employeeStore || pick(store, 'code', 'storecode') || pick(store, 'storeCode');
-    if (storeCode) { await enrichStore(storeCode); fetchRecentComplaints(storeCode); }
+    // Use the store from lookupCaller if available, otherwise fall back to
+    // the employee's storeCode, otherwise fall back to the form's storeCode.
+    const callerStoreCode = store?.code || store?.storeCode;
+    const employeeStoreCode = pick(employee, 'storeCode', 'storecode');
+    const enrichmentCode = callerStoreCode || employeeStoreCode || form.storeCode;
+    if (enrichmentCode) await enrichStore(enrichmentCode);
+
+    // Always pass the store to applyDetails so FM/manager fields are populated
+    // from the enriched store record, not from stale form state.
+    applyDetails(employee, store);
     setLookupMsg(`✓ ${mobile} · ${pick(employee, 'name') || storeCode} — details filled`);
     return true;
   };

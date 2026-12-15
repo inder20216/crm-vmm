@@ -13,7 +13,24 @@
   overflow-y: auto;
   overflow-x: hidden;
 }
+
 .sidebar.collapsed { width: 56px; }
+
+@media (max-width: 768px) {
+  .sidebar { width: 56px; }
+  .sidebar.collapsed { width: 56px; }
+  .sidebar.expanded { width: 220px; }
+}
+
+/* Hide toggle on expanded sidebar above mobile */
+@media (min-width: 769px) {
+  .sidebar-toggle { display: none; }
+}
+
+/* Always show toggle on mobile */
+@media (max-width: 768px) {
+  .sidebar-toggle { display: block; }
+}
 
 .sidebar-logo {
   display: flex;
@@ -22,6 +39,7 @@
   padding: 18px 14px 16px;
   border-bottom: 1px solid rgba(255,255,255,.08);
 }
+
 .sidebar-logo-mark {
   width: 34px; height: 34px; border-radius: 8px;
   background: #7c3aed; color: #fff;
@@ -82,6 +100,16 @@
 .nav-child:hover  { color: #94a3b8; background: rgba(255,255,255,.04); }
 .nav-child.active { color: #c4b5fd; background: rgba(124,58,237,.15); }
 
+/* On mobile, nav-child should be full width when sidebar is collapsed */
+@media (max-width: 768px) {
+  .nav-child {
+    padding: 8px 18px;
+    color: #64748b;
+  }
+  .nav-child:hover  { color: #94a3b8; background: rgba(255,255,255,.04); }
+  .nav-child.active { color: #c4b5fd; background: rgba(124,58,237,.15); }
+}
+
 .sidebar-toggle {
   position: absolute;
   bottom: 20px;
@@ -97,3 +125,9 @@
   z-index: 10;
 }
 .sidebar-toggle:hover { background: #334155; color: #fff; }
+
+/* On mobile, toggle should be visible always, and sidebar should be expandable */
+@media (max-width: 768px) {
+  .sidebar { z-index: 200; }
+  .sidebar-toggle { right: 12px; bottom: 12px; }
+}

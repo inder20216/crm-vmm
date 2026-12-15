@@ -108,7 +108,7 @@ async function getMissedCallLogs() {
   const logs = [];
   const seen = new Set();
   let fetched = 0;
-  for (let offset = 0; offset < 2000; offset += 100) {
+  for (let offset = 0; ; offset += 100) {
     const res = await get(PHP, 'vmm-call-logs', { limit: 100, offset });
     const batch = res.logs || [];
     batch.forEach(row => {
