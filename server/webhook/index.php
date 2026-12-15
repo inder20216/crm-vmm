@@ -774,7 +774,7 @@ try {
                                       started_at, ended_at, recording_url, source
                                FROM vmmdb.vmm_call_logs
                                WHERE $clWh
-                               ORDER BY started_at DESC
+                               ORDER BY started_at DESC, id DESC
                                LIMIT $clLimit OFFSET $clOffset");
         ok(['logs' => $clLogs, 'total' => $clTotal]);
 

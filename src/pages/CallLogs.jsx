@@ -21,9 +21,8 @@ function stamp(iso) {
 }
 
 export default function CallLogs() {
-  const today = isoDate(new Date());
-  const [from, setFrom] = useState(today);
-  const [to, setTo]     = useState(today);
+  const [from, setFrom] = useState('');
+  const [to, setTo]     = useState('');
   const [direction, setDirection] = useState('');
   const [disposition, setDisposition] = useState('');
   const [search, setSearch] = useState('');
@@ -35,12 +34,25 @@ export default function CallLogs() {
 
   const [stats, setStats]       = useState(null);
   const [loading, setLoading]   = useState(false);
+  const [loadingAll, setLoadingAll] = useState(false);
   const [statsLoading, setStatsLoading] = useState(false);
   const [error, setError]       = useState('');
 
   const LIMIT = 50;
+  const API_LIMIT = 100; // server caps limit at 100
   const mounted = useRef(true);
+  const requestIdRef = useRef(0);
   useEffect(() => () => { mounted.current = false; }, []);
+
+  const uniqueLogs = (arr) => {
+    const seen = new Set();
+    return arr.filter(row => {
+      const key = String(row.id || row.call_txn_id || `${row.started_at || ''}|${row.phone || ''}`);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  };
 
   const activeRange = RANGES.find(r => {
     const { from: rf, to: rt } = r.range();
@@ -48,17 +60,18 @@ export default function CallLogs() {
   })?.label;
 
   const fetchLogs = (params, append = false) => {
+    const requestId = requestIdRef.current;
     setLoading(true);
     setError('');
     vmm.getCallLogs(params)
       .then(res => {
-        if (!mounted.current) return;
+        if (!mounted.current || requestId !== requestIdRef.current) return;
         const newLogs = res.logs || [];
-        setLogs(prev => append ? [...(prev || []), ...newLogs] : newLogs);
+        setLogs(prev => uniqueLogs(append ? [...(prev || []), ...newLogs] : newLogs));
         setTotal(res.total || 0);
       })
-      .catch(() => { if (mounted.current) setError('Could not load call logs.'); })
-      .finally(() => { if (mounted.current) setLoading(false); });
+      .catch(() => { if (mounted.current && requestId === requestIdRef.current) setError('Could not load call logs.'); })
+      .finally(() => { if (mounted.current && requestId === requestIdRef.current) setLoading(false); });
   };
 
   const fetchStats = (f, t) => {
@@ -70,6 +83,7 @@ export default function CallLogs() {
   };
 
   useEffect(() => {
+    requestIdRef.current += 1;
     setOffset(0);
     setLogs(null);
     fetchLogs({ from, to, direction, disposition, q, limit: LIMIT, offset: 0 });
@@ -80,6 +94,33 @@ export default function CallLogs() {
     const newOffset = offset + LIMIT;
     setOffset(newOffset);
     fetchLogs({ from, to, direction, disposition, q, limit: LIMIT, offset: newOffset }, true);
+  };
+
+  const loadAll = async () => {
+    if (loading || loadingAll || !total) return;
+    const requestId = requestIdRef.current;
+    setLoadingAll(true);
+    setError('');
+    const base = { from, to, direction, disposition, q };
+    const collected = [];
+    try {
+      let serverTotal = total;
+      for (let off = 0; off < serverTotal || off === 0; off += API_LIMIT) {
+        const res = await vmm.getCallLogs({ ...base, limit: API_LIMIT, offset: off });
+        if (!mounted.current || requestId !== requestIdRef.current) return;
+        const batch = res.logs || [];
+        collected.push(...batch);
+        serverTotal = res.total || 0;
+        setLogs(uniqueLogs(collected));
+        setTotal(serverTotal);
+        setOffset(collected.length);
+        if (batch.length < API_LIMIT) break;
+      }
+    } catch {
+      if (mounted.current && requestId === requestIdRef.current) setError('Could not load all call logs.');
+    } finally {
+      if (mounted.current && requestId === requestIdRef.current) setLoadingAll(false);
+    }
   };
 
   const setRange = (f, t) => { setFrom(f); setTo(t); };
@@ -257,12 +298,18 @@ export default function CallLogs() {
               </table>
             </div>
             {logs.length < total && (
-              <button onClick={loadMore} disabled={loading}
-                style={{ display: 'block', width: 'calc(100% - 32px)', margin: '12px 16px', padding: '9px 0',
-                  background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 7,
-                  cursor: loading ? 'not-allowed' : 'pointer', fontSize: 13, color: '#475569' }}>
-                {loading ? 'Loading…' : `Load more (${total - logs.length} remaining)`}
-              </button>
+              <div style={{ display: 'flex', gap: 8, margin: '12px 16px' }}>
+                <button onClick={loadMore} disabled={loading || loadingAll}
+                  style={{ flex: 1, padding: '9px 0', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 7,
+                    cursor: loading || loadingAll ? 'not-allowed' : 'pointer', fontSize: 13, color: '#475569' }}>
+                  {loading ? 'Loading…' : `Load more (${total - logs.length} remaining)`}
+                </button>
+                <button onClick={loadAll} disabled={loading || loadingAll}
+                  style={{ flex: 1, padding: '9px 0', background: '#7c3aed', color: '#fff', border: 'none', borderRadius: 7,
+                    cursor: loading || loadingAll ? 'not-allowed' : 'pointer', fontSize: 13, fontWeight: 700 }}>
+                  {loadingAll ? 'Loading all…' : `Load all ${total}`}
+                </button>
+              </div>
             )}
           </>
         ) : null}
