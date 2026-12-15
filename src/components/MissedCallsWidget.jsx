@@ -30,16 +30,20 @@ export default function MissedCallsWidget() {
   const recentlyDialed = useRef(new Map());
 
   const refresh = useCallback((force = false) => {
-    return Promise.all([
+    // Keep rounds and claims independent: a failed claims endpoint must not
+    // blank out otherwise valid missed-call counts.
+    return Promise.allSettled([
       vmm.getMissedCalls(force),
       vmm.getMissedCallClaims(),
-    ]).then(([calls, claims]) => {
-      setCalls(calls);
+    ]).then(([callsResult, claimsResult]) => {
+      if (callsResult.status === 'fulfilled') setCalls(callsResult.value);
+      if (claimsResult.status !== 'fulfilled') return;
+      const claims = claimsResult.value;
       const myId = String(currentUser?.id || currentUser?.email || '');
       const others = new Map();
       claims.forEach(c => { if (c.agent_id !== myId) others.set(c.phone, c); });
       setClaimedByOthers(others);
-    }).catch(() => {}); // silently ignore poll errors
+    });
   }, [currentUser]);
 
   const handleManualRefresh = () => {
@@ -55,10 +59,12 @@ export default function MissedCallsWidget() {
 
     // Refresh as soon as a callback ends/fails, without clobbering FollowUp's
     // global __vmmOnCall* callbacks — DialerPanel broadcasts a DOM event instead.
-    let refreshTimer = null;
+    let refreshTimers = [];
     const scheduleRefresh = () => {
-      clearTimeout(refreshTimer);
-      refreshTimer = setTimeout(() => { refreshTimer = null; refresh(true); }, 1200);
+      refreshTimers.forEach(clearTimeout);
+      // Refresh once for the dialer event and again after SparkTG/PHP
+      // enrichment has had time to write the real disposition.
+      refreshTimers = [2000, 12000].map(delay => setTimeout(() => refresh(true), delay));
     };
     const onCallEvent = (ev) => {
       if (ev.detail?.type === 'ended' || ev.detail?.type === 'failed') scheduleRefresh();
@@ -72,7 +78,7 @@ export default function MissedCallsWidget() {
 
     return () => {
       clearInterval(pollId);
-      clearTimeout(refreshTimer);
+      refreshTimers.forEach(clearTimeout);
       window.removeEventListener('vmm-call-event', onCallEvent);
       window.removeEventListener('focus', onVisible);
       document.removeEventListener('visibilitychange', onVisible);

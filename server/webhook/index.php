@@ -645,33 +645,43 @@ try {
 
         fail('event must be started or ended');
 
-    // ── Missed Calls — Recent Missed / 2nd Round ───────────────────────────────
-    // Reads from vmm_call_logs (enriched rows only), runs the same state machine
-    // as PSRI's missed_calls_compute() (missed_calls.php). Two outbound callback
-    // attempts cap: after 2 failed callbacks the number drops off the list.
+    // ── Missed Calls — Recent Missed / 2nd / 3rd / 4th ────────────────────────
+    // Reads all call-log rows (pending widget rows included) and mirrors
+    // src/utils/missedCalls.js. A connected call clears the streak; a fourth
+    // failed callback drops the number from every round.
     case 'vmm-missed-calls':
         // Ensure call_logs table exists before querying
         if (!tableExistsIn($db, 'vmmdb', 'vmm_call_logs')) {
             ok(['calls' => [], 'total' => 0]);
         }
 
-        // 15-day lookback — same as PSRI (no row-cap issue since we query our own DB)
-        $mcRows = rows($db, "SELECT cl.phone, cl.direction, cl.disposition,
+        // 15-day lookback, ordered with a stable id tie-break so the client and
+        // server see callbacks in the same order.
+        $mcRows = rows($db, "SELECT cl.id, cl.phone, cl.direction, cl.disposition,
                                      cl.duration_seconds, cl.started_at,
                                      e.name AS contact_name
                               FROM vmmdb.vmm_call_logs cl
                               LEFT JOIN vmmdb.vmm_employees e ON e.mobileno = cl.phone AND e.is_deleted = 'No'
-                              WHERE cl.phone != '' AND cl.status = 'enriched'
+                              WHERE cl.phone != ''
                                 AND cl.started_at >= DATE_SUB(NOW(), INTERVAL 15 DAY)
-                              ORDER BY cl.started_at ASC");
+                              ORDER BY cl.started_at ASC, cl.id ASC");
 
-        // ── State machine — exact mirror of PSRI missed_calls_compute() ────────
-        // Phone normalisation: handles country-code-dropped short numbers
-        // (same fix as PSRI 2026-11-18 — zero-pad to 10 for grouping key).
+        // Mirror missedPhoneKey(), missed-disposition and connected-call rules
+        // from src/utils/missedCalls.js so client and server agree on stages.
+        $mcPhoneKey = function($phone) {
+            $digits = preg_replace('/\D+/', '', (string)$phone);
+            if ($digits === '') return '';
+            if (strlen($digits) === 12 && strpos($digits, '91') === 0) $digits = substr($digits, 2);
+            if (strlen($digits) === 11 && strpos($digits, '0') === 0) $digits = substr($digits, 1);
+            return strlen($digits) < 10 ? str_pad($digits, 10, '0', STR_PAD_LEFT) : $digits;
+        };
+        $mcMissedRe = '/no[\s_-]*answer|not\s+answer(?:ed)?|unanswer|missed|failed|busy|reject|declin|abandon|answering\s+machine|voicemail|voice\s+mail|hang\s*up/i';
+        $mcConnectedRe = '/answer(?:ed)?|connect(?:ed)?|completed|success/i';
+
         $mcByPhone = [];
         foreach ($mcRows as $r) {
-            $key = (string)$r['phone'];
-            if (strlen($key) < 10) $key = str_pad($key, 10, '0', STR_PAD_LEFT);
+            $key = $mcPhoneKey($r['phone'] ?? '');
+            if ($key === '') continue;
             $mcByPhone[$key][] = $r;
         }
 
@@ -682,18 +692,23 @@ try {
             $streakStart = null;
             $attempts    = 0;
             foreach ($mcCalls as $c) {
-                $explicitlyMissed = (bool) preg_match('/missed|no.?answer/i', (string)$c['disposition']);
-                $answered = !$explicitlyMissed && (int)$c['duration_seconds'] > 0;
+                $disp = (string)($c['disposition'] ?? '');
+                $explicitlyMissed = (bool) preg_match($mcMissedRe, $disp);
+                $connected = !$explicitlyMissed && (
+                    (bool) preg_match($mcConnectedRe, $disp) ||
+                    (int)($c['duration_seconds'] ?? 0) > 0
+                );
 
-                if ($answered) {
+                if ($connected) {
                     $streakStart = null;
                     $attempts    = 0;
                     continue;
                 }
-                if ($c['direction'] === 'inbound') {
+                $direction = strtolower((string)($c['direction'] ?? ''));
+                if ($direction === 'inbound') {
                     $streakStart = $c;
                     $attempts    = 0;
-                } elseif ($c['direction'] === 'outbound' && $streakStart !== null) {
+                } elseif ($direction === 'outbound' && $streakStart !== null) {
                     $attempts++;
                     if ($attempts >= $MC_MAX_ATTEMPTS) {
                         $streakStart = null;
@@ -705,7 +720,7 @@ try {
             if ($streakStart === null) continue;
 
             $rawPhone = (string)$streakStart['phone'];
-            $outPhone = strlen($rawPhone) < 10 ? ('+91' . $rawPhone) : $rawPhone;
+            $outPhone = $rawPhone !== '' && strlen($rawPhone) < 10 ? ('+91' . $rawPhone) : $rawPhone;
             $stage = min($attempts + 1, 4);
 
             $mcResults[] = [

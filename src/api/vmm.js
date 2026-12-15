@@ -1,4 +1,5 @@
 import * as graph from '../auth/graphService';
+import { computeMissedCalls, missedPhoneKey } from '../utils/missedCalls';
 
 // Core CRM data is backed by SQL. During local development it is forced to the
 // demo_vmm database through the Vite middleware; production keeps the live API.
@@ -94,81 +95,31 @@ async function post(base, path, body) {
   return r.json();
 }
 
-// ── Missed calls — client-side mirror of the PHP 4-round state machine ─────
-// The live PHP file may still be the older 2-round version until deployed, and
-// it deliberately ignores `pending` call-log rows. Computing from the live
-// call-log feed keeps Recent Missed / 2nd / 3rd / 4th in sync in the meantime.
-const MISSED_LOOKBACK_MS = 15 * 86400000;
+// ── Missed calls — 4-round state machine ────────────────────────────────────
+// `computeMissedCalls` lives in src/utils/missedCalls.js so the same rules can
+// be tested and mirrored by server/webhook/index.php. Pending call-log rows are
+// included: the dialer writes a row at call start, and most live rows have not
+// been enriched with a SparkTG disposition.
 const MISSED_LOG_CACHE_MS = 10000;
 let missedLogCache = { at: 0, logs: [] };
-
-function missedPhoneKey(phone) {
-  const s = String(phone || '');
-  return s.length < 10 ? s.padStart(10, '0') : s;
-}
-
-function missedLogTime(value) {
-  const t = new Date(String(value || '').replace(' ', 'T'));
-  return isNaN(t) ? 0 : t.getTime();
-}
-
-function computeMissedCalls(logs) {
-  const cutoff = Date.now() - MISSED_LOOKBACK_MS;
-  const byPhone = {};
-  (logs || []).forEach(row => {
-    if (!row.phone || !row.started_at) return;
-    if (missedLogTime(row.started_at) < cutoff) return;
-    const key = missedPhoneKey(row.phone);
-    (byPhone[key] ||= []).push(row);
-  });
-  Object.values(byPhone).forEach(rows => {
-    rows.sort((a, b) => missedLogTime(a.started_at) - missedLogTime(b.started_at));
-  });
-
-  const result = [];
-  Object.values(byPhone).forEach(rows => {
-    let streakStart = null;
-    let attempts = 0;
-    rows.forEach(row => {
-      const disposition = String(row.disposition || '');
-      const explicitlyMissed = /missed|no.?answer/i.test(disposition);
-      const answered = !explicitlyMissed && Number(row.duration_seconds) > 0;
-      if (answered) {
-        streakStart = null;
-        attempts = 0;
-        return;
-      }
-      if (row.direction === 'inbound') {
-        streakStart = row;
-        attempts = 0;
-      } else if (row.direction === 'outbound' && streakStart) {
-        attempts += 1;
-        if (attempts >= 4) {
-          streakStart = null;
-          attempts = 0;
-        }
-      }
-    });
-    if (!streakStart) return;
-    const raw = String(streakStart.phone || '');
-    result.push({
-      phone: raw.length < 10 ? `+91${raw}` : raw,
-      stage: Math.min(attempts + 1, 4),
-      missedSince: streakStart.started_at,
-      contactName: '',
-    });
-  });
-  return result;
-}
 
 async function getMissedCallLogs() {
   if (Date.now() - missedLogCache.at < MISSED_LOG_CACHE_MS) return missedLogCache.logs;
   const logs = [];
+  const seen = new Set();
+  let fetched = 0;
   for (let offset = 0; offset < 2000; offset += 100) {
     const res = await get(PHP, 'vmm-call-logs', { limit: 100, offset });
     const batch = res.logs || [];
-    logs.push(...batch);
-    if (batch.length < 100 || logs.length >= (res.total || 0)) break;
+    batch.forEach(row => {
+      const key = String(row.id || row.call_txn_id || `${row.started_at || ''}|${row.phone || ''}`);
+      if (!seen.has(key)) {
+        seen.add(key);
+        logs.push(row);
+      }
+    });
+    fetched += batch.length;
+    if (batch.length < 100 || fetched >= (res.total || 0)) break;
   }
   missedLogCache = { at: Date.now(), logs };
   return logs;
@@ -422,10 +373,20 @@ export const vmm = {
       get(PHP, 'vmm-missed-calls').catch(() => ({ calls: [] })),
       getMissedCallLogs().catch(() => []),
     ]);
-    const computed = computeMissedCalls(logs);
-    // Prefer the deployed PHP result when it has data; the local computation
-    // is a fallback for the current empty/older live endpoint.
-    return (apiRes.calls || []).length ? apiRes.calls : computed;
+
+    // The call-log feed is authoritative: the state machine is deterministic
+    // even while the deployed PHP endpoint may still run older logic. Use the
+    // PHP response only for contact names, or as a fallback when logs fail.
+    if (!logs.length) return apiRes.calls || [];
+    const names = new Map(
+      (apiRes.calls || [])
+        .map(c => [missedPhoneKey(c.phone), c.contactName || ''])
+        .filter(([key]) => key),
+    );
+    return computeMissedCalls(logs).map(c => ({
+      ...c,
+      contactName: names.get(missedPhoneKey(c.phone)) || '',
+    }));
   },
   getMissedCallClaims: ()   => get(PHP,  'vmm-missed-call-claims').then(r => r.claims || []),
   claimMissedCall: (data)   => post(PHP, 'vmm-claim-missed-call', data),

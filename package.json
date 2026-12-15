@@ -9,6 +9,7 @@
     "build:crmvmm": "vite build --base=/",
     "build:server": "vite build --mode production-server --outDir dist-server",
     "lint": "eslint .",
+    "test": "node --test src/utils/missedCalls.test.js",
     "preview": "vite preview",
     "deploy": "npm run build && npx gh-pages -d dist"
   },
