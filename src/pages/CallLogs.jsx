@@ -42,7 +42,11 @@ export default function CallLogs() {
   const API_LIMIT = 100; // server caps limit at 100
   const mounted = useRef(true);
   const requestIdRef = useRef(0);
-  useEffect(() => () => { mounted.current = false; }, []);
+  useEffect(() => {
+    // React StrictMode remounts effects in dev; keep the guard valid after remount.
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   const uniqueLogs = (arr) => {
     const seen = new Set();
