@@ -422,7 +422,9 @@ export const vmm = {
       getMissedCallLogs().catch(() => []),
     ]);
     const computed = computeMissedCalls(logs);
-    return computed.length ? computed : (apiRes.calls || []);
+    // Prefer the deployed PHP result when it has data; the local computation
+    // is a fallback for the current empty/older live endpoint.
+    return (apiRes.calls || []).length ? apiRes.calls : computed;
   },
   getMissedCallClaims: ()   => get(PHP,  'vmm-missed-call-claims').then(r => r.claims || []),
   claimMissedCall: (data)   => post(PHP, 'vmm-claim-missed-call', data),
