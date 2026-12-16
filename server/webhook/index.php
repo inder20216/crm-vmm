@@ -1837,16 +1837,16 @@ try {
             WHERE l.is_deleted='No' AND l.complaintid=" . (int)$c['id'] . " ORDER BY l.id");
         ok(['complaint' => $c, 'logs' => $logs]);
 
-    // ── Recent complaints for a store ──────────────────────────────────────────
+    // ── Recent / open complaints for a store ──────────────────────────────────
     case 'vmm-recent-complaints':
         $code = e($db, $GET['storeCode'] ?? '');
         if (!$code) fail('storeCode required');
-        $r = rows($db, "SELECT c.id, c.complaintno, c.productname, c.vendorname, c.created, l.status
+        $r = rows($db, "SELECT c.id, c.complaintno, c.productname, c.natureofproblem, c.vendorname, c.created, l.status
             FROM {$px}complaints c
             JOIN {$px}complaintstores s ON s.id=c.storerefid AND s.storecode='$code' AND s.is_deleted='No'
             JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}complaintlogs WHERE is_deleted='No') _l WHERE _l.rn=1) l ON l.complaintid=c.id
-            WHERE c.is_deleted='No' AND l.status NOT IN ('Closed')
-            ORDER BY c.id DESC LIMIT 10");
+            WHERE c.is_deleted='No' AND l.status NOT IN ('Closed','Resolved')
+            ORDER BY c.id DESC");
         ok(['complaints' => $r]);
 
     // ── Dashboard stats ───────────────────────────────────────────────────────
@@ -1916,7 +1916,7 @@ try {
                     FROM {$px}complaints c
                     JOIN {$px}complaintstores s ON s.id=c.storerefid
                     JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}complaintlogs WHERE is_deleted='No') _l WHERE _l.rn=1) l ON l.complaintid=c.id
-                    WHERE s.storecode='$ibSC' AND c.is_deleted='No' AND l.status NOT IN ('Closed')
+                    WHERE s.storecode='$ibSC' AND c.is_deleted='No' AND l.status NOT IN ('Closed','Resolved')
                     ORDER BY c.id DESC LIMIT 15");
                 $ibHist = rows($db, "SELECT c.id, c.complaintno, c.productname, l.status as currentStatus, l.created as closedAt
                     FROM {$px}complaints c

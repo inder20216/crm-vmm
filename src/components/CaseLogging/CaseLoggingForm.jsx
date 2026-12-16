@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import { vmm } from '../../api/vmm';
 import { useAuth } from '../../context/AuthContext';
 
@@ -76,6 +77,8 @@ const PRODUCT_VENDORS = {
 };
 
 function norm(s) { return (s || '').trim().toLowerCase(); }
+const CLOSED_STATUSES = new Set(['closed', 'resolved']);
+const isOpenComplaint = (c) => !CLOSED_STATUSES.has(norm(c?.status || c?.current_status));
 const getVendorsForProduct = (name) => PRODUCT_VENDORS[norm(name)] || WARRANTY_VENDORS;
 const isAmcLookupProduct = (name) => AMC_LOOKUP_PRODUCTS.has(norm(name));
 const isHoDirectProduct  = (name) => HO_DIRECT_PRODUCTS.has(norm(name));
@@ -96,8 +99,6 @@ function getAutoWarranty(name) {
   if (isFireProductName(name)) return 'N/A — Local Vendor';
   return '';
 }
-const isAutoRoutedProduct = (name) => !!getAutoWarranty(name);
-const isVendorOwnedProduct = (name) => isAutoRoutedProduct(name) || isAmcLookupProduct(name);
 const AUTO_WARRANTY_VALUES = new Set([
   'N/A — Fixed Vendor', 'N/A — HO Direct', 'N/A — Genset', 'N/A — Local Vendor',
 ]);
@@ -245,7 +246,7 @@ export default function CaseLoggingForm() {
   const [results,          setResults]          = useState([]);
   const [recentComplaints, setRecentComplaints] = useState([]);
   const [loadingRecent,    setLoadingRecent]    = useState(false);
-  const [autoFillNote,     setAutoFillNote]     = useState('');
+  const [recentLoaded,     setRecentLoaded]     = useState(false);
   const [warrantyQty,      setWarrantyQty]      = useState(0);
   const [multipleUnits,    setMultipleUnits]    = useState(false);
   const [warrantyVendor,   setWarrantyVendor]   = useState('');
@@ -374,9 +375,9 @@ export default function CaseLoggingForm() {
     applyDetails(e, null);
     let storeCode = pick(e, 'storeCode', 'storecode');
     if (storeCode) await enrichStore(storeCode);
-    const finalStore = storeCode || form.storeCode;
+    const finalStore = storeCode || formRef.current.storeCode;
     if (finalStore) fetchRecentComplaints(finalStore);
-    setLookupMsg(`✓ ${pick(e, 'name')} · ${pick(e, 'code')} · ${storeCode || ''} — details filled`);
+    setLookupMsg(`✓ ${pick(e, 'name')} · ${pick(e, 'code')} · ${finalStore || ''} — details filled`);
     return true;
   };
 
@@ -393,11 +394,12 @@ export default function CaseLoggingForm() {
   };
 
   const tryPhone = async (mobile) => {
-    let employee = null, store = null;
+    let employee = null, store = null, callerComplaints = [];
     try {
       const r = await vmm.lookupCaller(mobile);
       employee = r?.employee || null;
       store = r?.store || null;
+      callerComplaints = Array.isArray(r?.complaints) ? r.complaints : [];
     } catch { /* fall back to the employee-by-mobile lookup */ }
     if (!employee) {
       const r = await vmm.lookupEmployeeByMobile(mobile);
@@ -405,17 +407,21 @@ export default function CaseLoggingForm() {
     }
     if (!employee && !store) return false;
 
-    // Use the store from lookupCaller if available, otherwise fall back to
-    // the employee's storeCode, otherwise fall back to the form's storeCode.
-    const callerStoreCode = store?.code || store?.storeCode;
-    const employeeStoreCode = pick(employee, 'storeCode', 'storecode');
-    const enrichmentCode = callerStoreCode || employeeStoreCode || form.storeCode;
-    if (enrichmentCode) await enrichStore(enrichmentCode);
-
-    // Always pass the store to applyDetails so FM/manager fields are populated
-    // from the enriched store record, not from stale form state.
+    // Populate employee/inbound store first, then enrich from the full store record
+    // so complete FM/manager fields are never overwritten by partial inbound data.
     applyDetails(employee, store);
-    setLookupMsg(`✓ ${mobile} · ${pick(employee, 'name') || storeCode} — details filled`);
+    const callerStoreCode = pick(store, 'code', 'storeCode', 'storecode');
+    const employeeStoreCode = pick(employee, 'storeCode', 'storecode');
+    const enrichmentCode = callerStoreCode || employeeStoreCode || formRef.current.storeCode;
+    if (enrichmentCode) {
+      await enrichStore(enrichmentCode);
+      fetchRecentComplaints(enrichmentCode, callerComplaints);
+    } else if (callerComplaints.length > 0) {
+      setRecentComplaints(normaliseOpenComplaints(callerComplaints));
+      setRecentLoaded(true);
+    }
+
+    setLookupMsg(`✓ ${mobile} · ${pick(employee, 'name') || enrichmentCode || 'Found'} — details filled`);
     return true;
   };
 
@@ -428,12 +434,13 @@ export default function CaseLoggingForm() {
     setLookupMsg('');
     setMemberErr('');
     setStoreErr('');
-    setAutoFillNote('');
+    setRecentComplaints([]);
+    setRecentLoaded(false);
 
     const digits = q.replace(/\D/g, '');
-    const candidates = /^\d{10}$/.test(q) ? ['phone', 'employee', 'store']
-                     : /^\d+$/.test(q)    ? ['employee', 'phone', 'store']
-                     :                      ['store', 'employee', 'phone'];
+    const candidates = /^\d{10}$/.test(digits) ? ['phone', 'employee', 'store']
+                     : /^\d+$/.test(q)         ? ['employee', 'phone', 'store']
+                     :                           ['store', 'employee', 'phone'];
     let matched = false;
     for (const kind of candidates) {
       try {
@@ -501,75 +508,33 @@ export default function CaseLoggingForm() {
       });
   }, [form.productName, form.storeCode, wf.warranty]);
 
-  const fetchRecentComplaints = async (storeCode) => {
+  const normaliseOpenComplaints = (list) => (list || [])
+    .map(c => ({
+      ...c,
+      id:              c.id ?? c.complaintid,
+      complaintno:     bufStr(c.complaintno),
+      empname:         bufStr(c.empname),
+      empcode:         bufStr(c.empcode || c.empCode),
+      productname:     bufStr(c.productname),
+      natureofproblem: bufStr(c.natureofproblem),
+      typeofcomplaint: bufStr(c.typeofcomplaint),
+      status:          bufStr(c.status || c.current_status || c.currentStatus),
+    }))
+    .filter(isOpenComplaint);
+
+  const fetchRecentComplaints = async (storeCode, fallbackComplaints = []) => {
     setLoadingRecent(true);
     setRecentComplaints([]);
-    setAutoFillNote('');
+    setRecentLoaded(false);
     try {
       const res = await vmm.getRecentComplaints(storeCode);
-      const list = res.complaints || [];
-      setRecentComplaints(list.map(c => ({
-        ...c,
-        complaintno:     bufStr(c.complaintno),
-        empname:         bufStr(c.empname),
-        empcode:         bufStr(c.empcode || c.empCode),
-        productname:     bufStr(c.productname),
-        natureofproblem: bufStr(c.natureofproblem),
-        typeofcomplaint: bufStr(c.typeofcomplaint),
-        status:          bufStr(c.status || c.current_status),
-      })));
-
-      // Auto-fill empty fields from the store's latest SQL complaint.
-      // The search row carries employee/TAT data; the detail row carries location/remarks.
-      if (list.length) {
-        try {
-          const latest    = list[0];
-          const latestNo  = bufStr(latest.complaintno);
-          const detailRes = await vmm.getComplaint(latestNo);
-          const c         = detailRes?.complaint || {};
-          const productName = bufStr(c.productname || latest.productname);
-          const natureName  = bufStr(c.natureofproblem || latest.natureofproblem);
-          const natureMeta  = natures.find(n => norm(n.nature) === norm(natureName));
-          const productMeta = products.find(p => norm(p.name) === norm(productName));
-          // AMC, genset, fire and HO-direct products own the vendor field —
-          // never seed it from the previous complaint, or a slow response can
-          // overwrite the portal-routed value.
-          const vendorOwned = isVendorOwnedProduct(productName) || isVendorOwnedProduct(formRef.current.productName);
-          const rawTat      = parseInt(String(bufStr(latest.tat || c.tat) || ''), 10);
-          const fallbackTat = Number.isFinite(rawTat) ? rawTat : '';
-
-          // SQL complaint rows carry the employee mobile but not the code —
-          // resolve the registered employee so every employee field fills too.
-          let complaintEmployee = null;
-          const complaintMobile = bufStr(latest.empmobileno);
-          if (!form.employeeCode && complaintMobile) {
-            try {
-              const er = await vmm.lookupEmployeeByMobile(complaintMobile);
-              complaintEmployee = er?.employee || null;
-            } catch { /* employee resolution is best-effort */ }
-          }
-
-          setForm(f => ({
-            ...f,
-            employeeCode:      f.employeeCode      || bufStr(complaintEmployee?.code || latest.empcode) || '',
-            employeeName:      f.employeeName      || bufStr(complaintEmployee?.name || latest.empname) || '',
-            contactNumber:     f.contactNumber     || bufStr(complaintMobile) || '',
-            designation:       f.designation       || pick(complaintEmployee, 'designation') || '',
-            productName:        f.productName        || productName || '',
-            productShortName:   f.productShortName   || bufStr(c.productmodel) || '',
-            productType:        f.productType        || productMeta?.category || bufStr(latest.producttype) || '',
-            vendorName:         vendorOwned ? f.vendorName : (f.vendorName || bufStr(c.vendorname || latest.vendorname) || ''),
-            natureOfComplaint:  f.natureOfComplaint  || natureName || '',
-            complaintType:      f.complaintType      || natureMeta?.type || bufStr(c.typeofcomplaint || latest.typeofcomplaint) || '',
-            tatDays:            f.tatDays !== '' && f.tatDays != null ? f.tatDays : (natureMeta?.tatDays ?? fallbackTat),
-            productLocation:    f.productLocation    || bufStr(c.productlocation) || '',
-            remarks:            f.remarks            || bufStr(c.remarks || c.description) || '',
-          }));
-          setAutoFillNote(`Form auto-filled from last SQL complaint ${latestNo} — please review before submitting.`);
-        } catch { /* auto-fill is best-effort */ }
-      }
-    } catch { setRecentComplaints([]); }
-    finally { setLoadingRecent(false); }
+      setRecentComplaints(normaliseOpenComplaints(res.complaints));
+    } catch {
+      setRecentComplaints(normaliseOpenComplaints(fallbackComplaints));
+    } finally {
+      setLoadingRecent(false);
+      setRecentLoaded(true);
+    }
   };
 
   const handleNatureChange = (e) => {
@@ -811,6 +776,7 @@ export default function CaseLoggingForm() {
     setUnitLocations([]);
     setUnitNatures([]);
     setRecentComplaints([]);
+    setRecentLoaded(false);
     setWf(emptyWf);
     wfRef.current = emptyWf;
     amcLookupKeyRef.current = '';
@@ -819,7 +785,6 @@ export default function CaseLoggingForm() {
     setGensetChoice('');
     setLookupQuery('');
     setLookupMsg('');
-    setAutoFillNote('');
     setExtraTo('');
     setExtraCc('');
     setResolvedTo([]);
@@ -1029,6 +994,10 @@ export default function CaseLoggingForm() {
                     setLookupQuery(val);
                     setLookupMsg('');
                     setForm(f => ({ ...f, employeeName: '', storeName: '', contactNumber: '' }));
+                    if (!val.trim()) {
+                      setRecentComplaints([]);
+                      setRecentLoaded(false);
+                    }
                     clearTimeout(lookupTimer.current);
                     if (val.trim().length >= 4) lookupTimer.current = setTimeout(() => runSmartLookup(val), 600);
                   }}
@@ -1072,7 +1041,7 @@ export default function CaseLoggingForm() {
               {(errors.employeeCode || errors.storeCode || memberErr || storeErr) && (
                 <p className="search-err">{errors.employeeCode || errors.storeCode || memberErr || storeErr}</p>
               )}
-              <p className="search-hint">One search fills employee, store and complaint details automatically</p>
+              <p className="search-hint">One search fills employee and store details automatically</p>
             </div>
 
           </div>
@@ -1172,6 +1141,42 @@ export default function CaseLoggingForm() {
           </div>
         )}
 
+        {/* ── Open Complaints Section ── */}
+        {(loadingRecent || recentComplaints.length > 0 || (recentLoaded && form.storeCode)) && (
+          <div className="rcl-wrap rcl-card">
+            <div className="rcl-title">
+              Open Complaints — {form.storeName || form.storeCode || ''}
+              <span className="rcl-count">{recentComplaints.length}</span>
+            </div>
+            {loadingRecent ? (
+              <p className="rcl-loading">Loading open complaints…</p>
+            ) : recentComplaints.length === 0 ? (
+              <p className="rcl-empty">No open complaints for this store.</p>
+            ) : (
+              <div className="rcl-rows">
+                {recentComplaints.map((c, idx) => {
+                  const complaintRef = c.complaintno || c.id || c.complaintid;
+                  return (
+                    <div key={c.id || complaintRef || idx} className="rcl-row">
+                      {complaintRef ? (
+                        <Link to={`/complaints/${complaintRef}`} className="rcl-no rcl-link">
+                          {c.complaintno || `#${complaintRef}`}
+                        </Link>
+                      ) : (
+                        <span className="rcl-no">—</span>
+                      )}
+                      <span className="rcl-product" title={c.productname}>{c.productname || '—'}</span>
+                      <span className="rcl-nature" title={c.natureofproblem}>{c.natureofproblem || '—'}</span>
+                      <span className={`rcl-status rcl-s-${(c.status || 'unknown').toLowerCase().replace(/[\s/]+/g, '-')}`}>{c.status || '—'}</span>
+                      <span className="rcl-date">{c.created ? new Date(c.created).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : '—'}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Complaint workflow — clean, aligned form layout */}
         <div className="card workflow-card">
           <div className="wf-header">
@@ -1181,9 +1186,6 @@ export default function CaseLoggingForm() {
           {loadingRef && <p className="hint">Loading product and nature lists from SQL…</p>}
           {!loadingRef && refError && (
             <div className="wf-notice warn">⚠ {refError}</div>
-          )}
-          {autoFillNote && (
-            <div className="wf-notice ok">✓ {autoFillNote}</div>
           )}
           <div className="wf-grid">
             {COMPLAINT_STEPS.map((step, i) => (
@@ -1233,33 +1235,6 @@ export default function CaseLoggingForm() {
                       />
                       {errors.contactNumber && <p className="err-msg">{errors.contactNumber}</p>}
                     </div>
-
-                    {/* Recent complaints for this store */}
-                    {(loadingRecent || recentComplaints.length > 0) && (
-                      <div className="rcl-wrap">
-                        <div className="rcl-title">
-                          Recent complaints — {form.storeName || form.storeCode || ''}
-                          {recentComplaints.length > 0 && (
-                            <span className="rcl-count">{recentComplaints.length}</span>
-                          )}
-                        </div>
-                        {loadingRecent ? (
-                          <p className="rcl-loading">Loading…</p>
-                        ) : (
-                          <div className="rcl-rows">
-                            {recentComplaints.map((c, idx) => (
-                              <div key={idx} className="rcl-row">
-                                <span className="rcl-no">{c.complaintno || `#${c.complaintid}`}</span>
-                                <span className="rcl-product" title={c.productname}>{c.productname || '—'}</span>
-                                <span className="rcl-nature" title={c.natureofproblem}>{c.natureofproblem || '—'}</span>
-                                <span className={`rcl-status rcl-s-${(c.status || 'unknown').toLowerCase().replace(/[\s/]+/g, '-')}`}>{c.status || '—'}</span>
-                                <span className="rcl-date">{c.created ? new Date(c.created).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : '—'}</span>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
                   </>
                 )}
                 {i === 1 && (
