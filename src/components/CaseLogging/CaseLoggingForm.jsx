@@ -244,9 +244,10 @@ export default function CaseLoggingForm() {
   const [unitLocations,    setUnitLocations]    = useState([]);
   const [unitNatures,      setUnitNatures]      = useState([]);
   const [results,          setResults]          = useState([]);
-  const [recentComplaints, setRecentComplaints] = useState([]);
-  const [loadingRecent,    setLoadingRecent]    = useState(false);
-  const [recentLoaded,     setRecentLoaded]     = useState(false);
+  const [recentComplaints,   setRecentComplaints]   = useState([]);
+  const [loadingRecent,      setLoadingRecent]      = useState(false);
+  const [recentLoaded,       setRecentLoaded]       = useState(false);
+  const [showOpenComplaints, setShowOpenComplaints] = useState(false);
   const [warrantyQty,      setWarrantyQty]      = useState(0);
   const [multipleUnits,    setMultipleUnits]    = useState(false);
   const [warrantyVendor,   setWarrantyVendor]   = useState('');
@@ -436,6 +437,7 @@ export default function CaseLoggingForm() {
     setStoreErr('');
     setRecentComplaints([]);
     setRecentLoaded(false);
+    setShowOpenComplaints(false);
 
     const digits = q.replace(/\D/g, '');
     const candidates = /^\d{10}$/.test(digits) ? ['phone', 'employee', 'store']
@@ -777,6 +779,7 @@ export default function CaseLoggingForm() {
     setUnitNatures([]);
     setRecentComplaints([]);
     setRecentLoaded(false);
+    setShowOpenComplaints(false);
     setWf(emptyWf);
     wfRef.current = emptyWf;
     amcLookupKeyRef.current = '';
@@ -997,6 +1000,7 @@ export default function CaseLoggingForm() {
                     if (!val.trim()) {
                       setRecentComplaints([]);
                       setRecentLoaded(false);
+                      setShowOpenComplaints(false);
                     }
                     clearTimeout(lookupTimer.current);
                     if (val.trim().length >= 4) lookupTimer.current = setTimeout(() => runSmartLookup(val), 600);
@@ -1141,37 +1145,55 @@ export default function CaseLoggingForm() {
           </div>
         )}
 
-        {/* ── Open Complaints Section ── */}
+        {/* ── Open Complaints Toggle Button & Section ── */}
         {(loadingRecent || recentComplaints.length > 0 || (recentLoaded && form.storeCode)) && (
-          <div className="rcl-wrap rcl-card">
-            <div className="rcl-title">
-              Open Complaints — {form.storeName || form.storeCode || ''}
-              <span className="rcl-count">{recentComplaints.length}</span>
-            </div>
-            {loadingRecent ? (
-              <p className="rcl-loading">Loading open complaints…</p>
-            ) : recentComplaints.length === 0 ? (
-              <p className="rcl-empty">No open complaints for this store.</p>
-            ) : (
-              <div className="rcl-rows">
-                {recentComplaints.map((c, idx) => {
-                  const complaintRef = c.complaintno || c.id || c.complaintid;
-                  return (
-                    <div key={c.id || complaintRef || idx} className="rcl-row">
-                      {complaintRef ? (
-                        <Link to={`/complaints/${complaintRef}`} className="rcl-no rcl-link">
-                          {c.complaintno || `#${complaintRef}`}
-                        </Link>
-                      ) : (
-                        <span className="rcl-no">—</span>
-                      )}
-                      <span className="rcl-product" title={c.productname}>{c.productname || '—'}</span>
-                      <span className="rcl-nature" title={c.natureofproblem}>{c.natureofproblem || '—'}</span>
-                      <span className={`rcl-status rcl-s-${(c.status || 'unknown').toLowerCase().replace(/[\s/]+/g, '-')}`}>{c.status || '—'}</span>
-                      <span className="rcl-date">{c.created ? new Date(c.created).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : '—'}</span>
-                    </div>
-                  );
-                })}
+          <div className="rcl-section">
+            <button
+              type="button"
+              className={`rcl-toggle-btn${showOpenComplaints ? ' open' : ''}`}
+              onClick={() => setShowOpenComplaints(s => !s)}
+              aria-expanded={showOpenComplaints}
+            >
+              <span>
+                {showOpenComplaints ? 'Hide Open Complaints' : 'Open Complaints'}
+                {(form.storeName || form.storeCode) ? ` — ${form.storeName || form.storeCode}` : ''}
+              </span>
+              <span className="rcl-count">{loadingRecent ? '…' : recentComplaints.length}</span>
+              <span className="rcl-caret">{showOpenComplaints ? '▲' : '▼'}</span>
+            </button>
+
+            {showOpenComplaints && (
+              <div className="rcl-wrap rcl-card">
+                <div className="rcl-title">
+                  Open Complaints — {form.storeName || form.storeCode || ''}
+                  <span className="rcl-count">{recentComplaints.length}</span>
+                </div>
+                {loadingRecent ? (
+                  <p className="rcl-loading">Loading open complaints…</p>
+                ) : recentComplaints.length === 0 ? (
+                  <p className="rcl-empty">No open complaints for this store.</p>
+                ) : (
+                  <div className="rcl-rows">
+                    {recentComplaints.map((c, idx) => {
+                      const complaintRef = c.complaintno || c.id || c.complaintid;
+                      return (
+                        <div key={c.id || complaintRef || idx} className="rcl-row">
+                          {complaintRef ? (
+                            <Link to={`/complaints/${complaintRef}`} className="rcl-no rcl-link">
+                              {c.complaintno || `#${complaintRef}`}
+                            </Link>
+                          ) : (
+                            <span className="rcl-no">—</span>
+                          )}
+                          <span className="rcl-product" title={c.productname}>{c.productname || '—'}</span>
+                          <span className="rcl-nature" title={c.natureofproblem}>{c.natureofproblem || '—'}</span>
+                          <span className={`rcl-status rcl-s-${(c.status || 'unknown').toLowerCase().replace(/[\s/]+/g, '-')}`}>{c.status || '—'}</span>
+                          <span className="rcl-date">{c.created ? new Date(c.created).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : '—'}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
           </div>
