@@ -1839,18 +1839,28 @@ try {
         $from = e($db, $GET['from'] ?? date('Y-m-01'));
         $to   = e($db, $GET['to']   ?? date('Y-m-d'));
 
+        // Email prefixes that are non-agent accounts (system, admin, supervisors)
+        $agentExclude = "AND u.email NOT REGEXP '^(appuser|inder|naveen|amandeep|deepansh|ajay|nezam|vmm\\\\.helpdesk|sandeep\\\\.yadav|mrutyunjaya\\\\.nayak|akhil\\\\.nair|intern)@'";
+
         // ── Summary stats ──
         $dsLogged    = row($db, "SELECT COUNT(*) as cnt FROM {$px}complaints c WHERE c.is_deleted='No' AND DATE(c.created) BETWEEN '$from' AND '$to'");
         $dsClosed    = row($db, "SELECT COUNT(*) as cnt FROM {$px}complaintlogs l WHERE l.is_deleted='No' AND l.status IN ('Closed','Resolved','Partially Closed') AND DATE(l.created) BETWEEN '$from' AND '$to' AND l.id = (SELECT MAX(id) FROM {$px}complaintlogs WHERE complaintid=l.complaintid AND is_deleted='No')");
         $dsEscalated = row($db, "SELECT COUNT(*) as cnt FROM {$px}complaintlogs l WHERE l.is_deleted='No' AND l.status='Escalated' AND DATE(l.created) BETWEEN '$from' AND '$to'");
         $dsEdcs      = row($db, "SELECT COUNT(*) as cnt FROM {$px}complaints c JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}complaintlogs WHERE is_deleted='No') _l WHERE _l.rn=1) l ON l.complaintid=c.id WHERE c.is_deleted='No' AND l.status NOT IN ('Closed','Resolved','Partially Closed') AND c.closuredate IS NOT NULL AND c.closuredate < CURDATE()");
 
-        // ── Agent productivity ──
-        $pLogged    = rows($db, "SELECT u.name as agent_name, u.id as uid, COUNT(*) as cnt FROM {$px}complaints c JOIN {$px}users u ON u.id=c.uid WHERE c.is_deleted='No' AND u.is_deleted='No' GROUP BY u.id,u.name");
-        $pOpen      = rows($db, "SELECT u.name as agent_name, u.id as uid, COUNT(*) as cnt FROM {$px}complaints c JOIN {$px}users u ON u.id=c.uid JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}complaintlogs WHERE is_deleted='No') _l WHERE _l.rn=1) l ON l.complaintid=c.id WHERE c.is_deleted='No' AND u.is_deleted='No' AND l.status NOT IN ('Closed','Resolved','Partially Closed') GROUP BY u.id,u.name");
-        $pEscalated = rows($db, "SELECT u.name as agent_name, u.id as uid, COUNT(*) as cnt FROM {$px}complaintlogs l JOIN {$px}users u ON u.id=l.uid WHERE l.is_deleted='No' AND l.status='Escalated' AND DATE(l.created) BETWEEN '$from' AND '$to' GROUP BY u.id,u.name");
-        $pClosed    = rows($db, "SELECT u.name as agent_name, u.id as uid, COUNT(*) as cnt FROM {$px}complaintlogs l JOIN {$px}users u ON u.id=l.uid WHERE l.is_deleted='No' AND l.status IN ('Closed','Resolved','Partially Closed') AND DATE(l.created) BETWEEN '$from' AND '$to' GROUP BY u.id,u.name");
-        $pEdc       = rows($db, "SELECT u.name as agent_name, u.id as uid, COUNT(*) as cnt FROM {$px}complaintlogs l JOIN {$px}users u ON u.id=l.uid WHERE l.is_deleted='No' AND l.fupdonevia='EDC Followup' AND DATE(l.created) BETWEEN '$from' AND '$to' GROUP BY u.id,u.name");
+        // ── Call stats (IB / OB handled = answered calls) ──
+        $clRow = row($db, "SELECT
+            SUM(direction='inbound'  AND disposition LIKE '%answer%') AS ib,
+            SUM(direction='outbound' AND disposition LIKE '%answer%') AS ob
+            FROM vmmdb.vmm_call_logs
+            WHERE DATE(started_at) BETWEEN '$from' AND '$to'");
+
+        // ── Agent productivity (all metrics in selected period, real agents only) ──
+        $pLogged    = rows($db, "SELECT u.name as agent_name, u.id as uid, COUNT(*) as cnt FROM {$px}complaints c JOIN {$px}users u ON u.id=c.uid WHERE c.is_deleted='No' AND u.is_deleted='No' $agentExclude AND DATE(c.created) BETWEEN '$from' AND '$to' GROUP BY u.id,u.name");
+        $pOpen      = rows($db, "SELECT u.name as agent_name, u.id as uid, COUNT(*) as cnt FROM {$px}complaints c JOIN {$px}users u ON u.id=c.uid JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY complaintid ORDER BY id DESC) rn FROM {$px}complaintlogs WHERE is_deleted='No') _l WHERE _l.rn=1) l ON l.complaintid=c.id WHERE c.is_deleted='No' AND u.is_deleted='No' $agentExclude AND l.status NOT IN ('Closed','Resolved','Partially Closed') AND DATE(c.created) BETWEEN '$from' AND '$to' GROUP BY u.id,u.name");
+        $pEscalated = rows($db, "SELECT u.name as agent_name, u.id as uid, COUNT(*) as cnt FROM {$px}complaintlogs l JOIN {$px}users u ON u.id=l.uid WHERE l.is_deleted='No' $agentExclude AND l.status='Escalated' AND DATE(l.created) BETWEEN '$from' AND '$to' GROUP BY u.id,u.name");
+        $pClosed    = rows($db, "SELECT u.name as agent_name, u.id as uid, COUNT(*) as cnt FROM {$px}complaintlogs l JOIN {$px}users u ON u.id=l.uid WHERE l.is_deleted='No' $agentExclude AND l.status IN ('Closed','Resolved','Partially Closed') AND DATE(l.created) BETWEEN '$from' AND '$to' GROUP BY u.id,u.name");
+        $pEdc       = rows($db, "SELECT u.name as agent_name, u.id as uid, COUNT(*) as cnt FROM {$px}complaintlogs l JOIN {$px}users u ON u.id=l.uid WHERE l.is_deleted='No' $agentExclude AND l.fupdonevia='EDC Followup' AND DATE(l.created) BETWEEN '$from' AND '$to' GROUP BY u.id,u.name");
 
         $mL=[]; foreach($pLogged    as $r) $mL[$r['uid']]=['n'=>$r['agent_name'],'v'=>(int)$r['cnt']];
         $mO=[]; foreach($pOpen      as $r) $mO[$r['uid']]=(int)$r['cnt'];
@@ -1865,10 +1875,10 @@ try {
         foreach($uids as $uid){
             $prod[]=['agent_name'=>$names[$uid]??('Agent #'.$uid),'logged'=>$mL[$uid]['v']??0,'escalated'=>$mE[$uid]??0,'closed'=>$mC[$uid]??0,'update_edc'=>$mD[$uid]??0,'open'=>$mO[$uid]??0];
         }
-        usort($prod,function($a,$b){ return ($b['escalated']+$b['closed']+$b['update_edc'])-($a['escalated']+$a['closed']+$a['update_edc']); });
+        usort($prod,function($a,$b){ return ($b['logged']+$b['escalated']+$b['closed'])-($a['logged']+$a['escalated']+$a['closed']); });
 
         ok([
-            'stats'       => ['totalLogged'=>(int)$dsLogged['cnt'],'escalated'=>(int)$dsEscalated['cnt'],'closed'=>(int)$dsClosed['cnt'],'edcsPending'=>(int)$dsEdcs['cnt']],
+            'stats'       => ['totalLogged'=>(int)$dsLogged['cnt'],'escalated'=>(int)$dsEscalated['cnt'],'closed'=>(int)$dsClosed['cnt'],'edcsPending'=>(int)$dsEdcs['cnt'],'ibCalls'=>(int)($clRow['ib']??0),'obCalls'=>(int)($clRow['ob']??0)],
             'productivity'=> $prod,
         ]);
 

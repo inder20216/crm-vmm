@@ -112,7 +112,7 @@ export default function Dashboard() {
 
       {error && <div className="dash-error">{error}</div>}
 
-      {/* ── 4 Stat cards ── */}
+      {/* ── 6 Stat cards ── */}
       <div className="stats-grid">
         <div className="stat-card stat-purple">
           <div className="stat-label">Total Logged</div>
@@ -134,6 +134,16 @@ export default function Dashboard() {
           <div className="stat-value"><Val loading={loading} value={stats.edcsPending} /></div>
           <div className="stat-sub">Overdue open complaints</div>
         </div>
+        <div className="stat-card stat-blue">
+          <div className="stat-label">IB Calls Handled</div>
+          <div className="stat-value"><Val loading={loading} value={stats.ibCalls} /></div>
+          <div className="stat-sub">Answered inbound · period</div>
+        </div>
+        <div className="stat-card" style={{ borderLeft: '3px solid #0891b2' }}>
+          <div className="stat-label">OB Calls Handled</div>
+          <div className="stat-value" style={{ color: '#0891b2' }}><Val loading={loading} value={stats.obCalls} /></div>
+          <div className="stat-sub">Answered outbound · period</div>
+        </div>
       </div>
 
       {/* ── Agent Productivity ── */}
@@ -141,7 +151,7 @@ export default function Dashboard() {
         <div className="dash-card-head">
           <h3>Agent Productivity</h3>
           {loading && <span className="badge-pill">Loading…</span>}
-          {!loading && <span className="badge-pill" style={{ background: '#ede9fe', color: '#5b21b6' }}>Escalated / Closed / Update EDC = in period · Logged / Open = all-time</span>}
+          {!loading && <span className="badge-pill" style={{ background: '#ede9fe', color: '#5b21b6' }}>All metrics in selected period · Open = still open from complaints logged in period</span>}
         </div>
         {!loading && productivity.length === 0 && (
           <div className="dash-empty">No activity in this period.</div>
