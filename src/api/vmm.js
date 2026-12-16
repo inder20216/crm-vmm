@@ -217,10 +217,12 @@ function buildTeamsEscalationCard(data) {
   if (!built) throw new Error('No escalation recipients resolved');
 
   const complaints = Array.isArray(data.complaints) ? data.complaints : [];
+  const nature = data.natureOfComplaint || complaints[0]?.natureOfProblem || '—';
   const lines = [
     `Store: ${data.storeName || ''} (${data.storeCode || ''})`,
+    data.region ? `Region / Zone: ${data.region}${data.zone ? ` / ${data.zone}` : ''}` : '',
     `Product: ${data.productName || ''}`,
-    `Nature: ${data.natureOfComplaint || '—'}`,
+    `Nature: ${nature}`,
     data.vendorName ? `Vendor: ${data.vendorName}` : `Assigned FM: ${data.fmName || '—'}`,
     data.fmName ? `FM: ${data.fmName}${data.fmEmail ? ` <${data.fmEmail}>` : ''}` : '',
     ...complaints.flatMap(c => [
@@ -237,12 +239,54 @@ function buildTeamsEscalationCard(data) {
 
   return {
     kind: 'Escalation mail',
-    to: built.toEmail,
-    cc: built.ccEmails,
+    to: (built.toEmail || '').split(',').map(s => s.trim()).filter(Boolean).join(', '),
+    cc: (built.ccEmails || '').split(',').map(s => s.trim()).filter(Boolean).join(', '),
     subject: `[DEMO] for testing purpose only — ${built.subject}`,
     lines,
     sample: true,
   };
+}
+
+function htmlToPreviewLines(html = '') {
+  return String(html || '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|tr|li|h[1-6])>/gi, '\n')
+    .replace(/<\/t[dh]>/gi, ' | ')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .split('\n')
+    .map(l => l.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+}
+
+function buildTeamsFollowupCard(data = {}) {
+  const lines = [
+    ...htmlToPreviewLines(data.htmlBody || data.body || ''),
+    'DEMO PREVIEW ONLY — no email was sent.',
+  ].filter(Boolean);
+  return {
+    kind: 'Escalation follow-up mail',
+    to: String(data.toEmail || '').split(/[,;]/).map(s => s.trim()).filter(Boolean).join(', '),
+    cc: String(data.ccEmails || '').split(/[,;]/).map(s => s.trim()).filter(Boolean).join(', '),
+    subject: `[DEMO] for testing purpose only — ${data.subject || '(no subject)'}`,
+    lines,
+    sample: true,
+  };
+}
+
+async function postDemoTeamsPreview(card) {
+  if (!DEMO_MODE) return;
+  try {
+    const status = await get(SQL, 'vmm-teams-status').catch(() => null);
+    if (status?.configured) {
+      await post(SQL, 'vmm-teams-preview', card);
+    }
+  } catch (err) {
+    console.warn('Teams escalation preview failed:', err);
+  }
 }
 
 export const vmm = {
@@ -272,7 +316,10 @@ export const vmm = {
   logComplaint:        (data)   => post(SQL, 'vmm-log-complaint',           data),
   polishRemarks:       (text)   => post(BASE, 'vmm-ai-polish',              { text }),
   getComplaint:        (complaintno) => get(SQL, 'vmm-get-complaint',       { complaintno }),
-  sendEscalationEmail:          (data) => graph.sendEscalationEmailDirect(data),
+  sendEscalationEmail: async (data) => {
+    if (DEMO_MODE) await postDemoTeamsPreview(buildTeamsEscalationCard(data));
+    return graph.sendEscalationEmailDirect(data);
+  },
   buildEscalationEmailContent: (data) => graph.buildEscalationEmailContent(data),
   resolveEscalationRecipients: (data) => graph.resolveEscalationRecipients(data),
   teamsStatus:                 ()     => get(SQL, 'vmm-teams-status'),
@@ -320,7 +367,13 @@ export const vmm = {
   sendEmailServer:    (data)    => post(PHP,  'vmm-send-email', data),
   logEmailActivity:  (data)   => post(BASE,  'vmm-email-log-activity', data),
   searchSentEmail:(complaintno, date) => get(BASE, 'vmm-search-sent-email', { complaintno, ...(date ? { date } : {}) }),
-  sendFollowupEmail:(data) => DEMO_MODE ? demoEmailResult(data) : post(BASE, 'vmm-send-followup-email', data),
+  sendFollowupEmail: async (data) => {
+    if (DEMO_MODE) {
+      await postDemoTeamsPreview(buildTeamsFollowupCard(data));
+      return demoEmailResult(data);
+    }
+    return post(BASE, 'vmm-send-followup-email', data);
+  },
 
   // ── Cloud n8n — attachments, templates, AI ──────────
   fetchAttachments:   (msgId)   => get(CLOUD,  'vmm-fetch-attachments', { messageId: msgId }),

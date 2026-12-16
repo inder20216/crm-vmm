@@ -97,7 +97,7 @@ export async function postEmailPreview(url, {
       facts: [
         ['Type', kind],
         ['To', to || '(no address set)'],
-        ['Cc', cc],
+        ['Cc', cc || '(none)'],
         ['Subject', subject],
         ...facts,
       ]

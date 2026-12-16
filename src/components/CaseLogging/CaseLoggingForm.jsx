@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { vmm } from '../../api/vmm';
+import { vmm, DEMO_MODE } from '../../api/vmm';
 import { useAuth } from '../../context/AuthContext';
 
 const ATTACHMENT_MANDATORY = ['Breakdown', 'Repair'];
@@ -258,6 +258,8 @@ export default function CaseLoggingForm() {
   const [resolvedCc,       setResolvedCc]       = useState([]);
   const [extraTo,          setExtraTo]          = useState('');
   const [extraCc,          setExtraCc]          = useState('');
+  const [teamsReady,       setTeamsReady]       = useState(false);
+  const [teamsTestStatus,  setTeamsTestStatus]  = useState('');
   const amcLookupKeyRef = useRef('');
   const amcRequestIdRef = useRef(0);
 
@@ -300,6 +302,16 @@ export default function CaseLoggingForm() {
       })
       .catch(() => setRefError('Unable to load dropdown data from the SQL API. Please try again.'))
       .finally(() => setLoadingRef(false));
+  }, []);
+
+  // Check whether Teams preview webhook is configured in local demo mode.
+  useEffect(() => {
+    if (!DEMO_MODE) return undefined;
+    let alive = true;
+    vmm.teamsStatus()
+      .then(r => { if (alive) setTeamsReady(!!r?.configured); })
+      .catch(() => { if (alive) setTeamsReady(false); });
+    return () => { alive = false; };
   }, []);
 
   // Clear any pending debounced lookups when the form unmounts
@@ -576,6 +588,7 @@ export default function CaseLoggingForm() {
     if (Object.keys(errs).length) { setErrors(errs); return; }
     setErrors({});
     // Resolve escalation recipients so user can preview/edit in confirm modal
+    setTeamsTestStatus('');
     try {
       const resolved = vmm.resolveEscalationRecipients({
         storeCode:  form.storeCode,
@@ -587,11 +600,46 @@ export default function CaseLoggingForm() {
         productName: form.productName,
         storeState: form.state,
         storeCity:  form.city,
+        warrantyStatus: wf.warranty,
       });
       setResolvedTo(resolved.toAddresses || []);
       setResolvedCc(resolved.ccAddresses || []);
     } catch { setResolvedTo([]); setResolvedCc([]); }
     setShowConfirm(true);
+  };
+
+  const sendConfirmTeamsPreview = async () => {
+    setTeamsTestStatus('Sending…');
+    try {
+      const baseRem = wf.noneBrand ? `Brand info: ${wf.noneBrand}. ${form.remarks}` : form.remarks;
+      await vmm.previewEscalationInTeams({
+        storeCode:         form.storeCode,
+        storeName:         form.storeName,
+        storeEmail:        form.storeEmail || '',
+        fmName:            form.fmName || '',
+        fmEmail:           form.fmEmail || '',
+        region:            form.region || '',
+        zone:              form.zone || '',
+        vendorName:        form.vendorName || '',
+        productName:       form.productName || '',
+        natureOfComplaint: form.natureOfComplaint || '',
+        warrantyStatus:    wf.warranty || '',
+        storeState:        form.state || '',
+        storeCity:         form.city || '',
+        extraToEmails:     extraTo.split(/[;,]/).map(s => s.trim()).filter(Boolean),
+        extraCcEmails:     extraCc.split(/[;,]/).map(s => s.trim()).filter(Boolean),
+        complaints: [{
+          complaintno:     'SAMPLE-PREVIEW',
+          productLocation: form.productLocation || (multipleUnits ? `${quantity} units` : '—'),
+          natureOfProblem: form.natureOfComplaint || '',
+          edcDate:         edc ? formatDate(edc) : '—',
+          description:     baseRem || '',
+        }],
+      });
+      setTeamsTestStatus('✓ Preview sent to Teams');
+    } catch (err) {
+      setTeamsTestStatus(`⚠ ${err?.message || 'Teams preview failed'}`);
+    }
   };
 
   const doSubmit = async () => {
@@ -656,8 +704,11 @@ export default function CaseLoggingForm() {
         storeEmail:        form.storeEmail        || '',
         fmName:            form.fmName            || '',
         fmEmail:           form.fmEmail           || '',
+        region:            form.region            || '',
+        zone:              form.zone              || '',
         productName:       form.productName        || '',
         natureOfComplaint: form.natureOfComplaint  || '',
+        warrantyStatus:    wf.warranty             || '',
         storeState:        form.state              || '',
         storeCity:         form.city               || '',
         extraToEmails: extraTo.split(/[;,]/).map(s => s.trim()).filter(Boolean),
@@ -954,8 +1005,19 @@ export default function CaseLoggingForm() {
               </div>
             </div>
 
+            {teamsTestStatus && (
+              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 10, color: teamsTestStatus.startsWith('✓') ? '#15803d' : teamsTestStatus.startsWith('⚠') ? '#b91c1c' : '#64748b' }}>
+                {teamsTestStatus}
+              </div>
+            )}
+
             <div className="clf-confirm-actions">
               <button type="button" className="clf-confirm-cancel" onClick={() => setShowConfirm(false)}>Go Back &amp; Edit</button>
+              {DEMO_MODE && teamsReady && (
+                <button type="button" className="clf-confirm-cancel" onClick={sendConfirmTeamsPreview} disabled={teamsTestStatus === 'Sending…'}>
+                  ⇧ Teams Test
+                </button>
+              )}
               <button type="button" className="clf-confirm-ok" onClick={doSubmit}>
                 Confirm — Log Case
               </button>
