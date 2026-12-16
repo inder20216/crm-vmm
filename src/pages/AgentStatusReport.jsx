@@ -40,7 +40,8 @@ function elapsed(isoOrMysql) {
   return Math.floor((Date.now() - d.getTime()) / 1000);
 }
 
-const REFRESH_MS = 20_000;
+const REFRESH_MS   = 20_000;
+const AUTO_FIX_MS  = 120_000; // re-sync from SparkTG every 2 min (safe: only writes on actual change)
 
 // Agents excluded from the supervisor view (non-operational / admin / test accounts)
 const EXCLUDED_PREFIXES = new Set(['intern', 'appuser', 'naveen', 'amandeep', 'inder', 'deepansh', 'ajay', 'nezam', 'vmm.helpdesk']);
@@ -55,7 +56,8 @@ export default function AgentStatusReport() {
   const [fixBusy,   setFixBusy]   = useState(false);
   const [fixMsg,    setFixMsg]    = useState('');
   const [error,     setError]     = useState('');
-  const timerRef = useRef(null);
+  const timerRef    = useRef(null);
+  const fixTimerRef = useRef(null);
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -75,16 +77,31 @@ export default function AgentStatusReport() {
     }
   }, []);
 
+  const autoFix = useCallback(async () => {
+    try {
+      await vmm.fixAgentStatus();
+      load(true);
+    } catch { /* silent — only writes on actual status change, errors ignored */ }
+  }, [load]);
+
   useEffect(() => {
     load();
-    timerRef.current = setInterval(() => load(true), REFRESH_MS);
-    return () => clearInterval(timerRef.current);
-  }, [load]);
+    autoFix(); // sync from SparkTG on page open
+    timerRef.current    = setInterval(() => load(true), REFRESH_MS);
+    fixTimerRef.current = setInterval(autoFix, AUTO_FIX_MS);
+    return () => {
+      clearInterval(timerRef.current);
+      clearInterval(fixTimerRef.current);
+    };
+  }, [load, autoFix]);
 
   const handleRefresh = () => {
     clearInterval(timerRef.current);
+    clearInterval(fixTimerRef.current);
     load();
-    timerRef.current = setInterval(() => load(true), REFRESH_MS);
+    autoFix();
+    timerRef.current    = setInterval(() => load(true), REFRESH_MS);
+    fixTimerRef.current = setInterval(autoFix, AUTO_FIX_MS);
   };
 
   const handleFix = async () => {
