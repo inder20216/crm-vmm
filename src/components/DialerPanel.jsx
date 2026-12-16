@@ -120,7 +120,7 @@ export default function DialerPanel() {
             breakId:   data?.break_id   ?? data?.breakId   ?? null,
             breakName: data?.break_name ?? data?.breakName ?? '',
             startedAt: new Date().toISOString().replace('T', ' ').slice(0, 19),
-          }).catch(() => {});
+          }).then(() => vmm.fixAgentStatus()).catch(() => {});
           break;
         }
 

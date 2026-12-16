@@ -2080,19 +2080,22 @@ try {
         if (!$asEmail) fail('email required');
         if ($asStatus < 0) fail('status required');
 
+        // Serialize per-agent writes — SparkTG can fire status_change_complete twice
+        // for a single click, causing duplicate open rows that inflate durations
+        $lockName = 'vmm_asl_' . md5($asEmail);
+        q($db, "SELECT GET_LOCK('$lockName', 5)");
+
         // Close any open row for this agent
         q($db, "UPDATE vmm_agent_status_log
                 SET ended_at = '$asStarted'
                 WHERE agent_email = '$asEmail' AND ended_at IS NULL");
 
-        // If status = 7 (Offline/Logout) and there's an open row crossing midnight,
-        // close it at midnight first (self-healing for stuck overnight rows)
-        // This is handled implicitly since we set ended_at = startedAt of the new row.
-
         // Insert new open row
         $asBreakIdSql = $asBreakId !== null ? (int)$asBreakId : 'NULL';
         q($db, "INSERT INTO vmm_agent_status_log (agent_email, status, break_id, break_name, started_at)
                 VALUES ('$asEmail', $asStatus, $asBreakIdSql, '$asBreakNm', '$asStarted')");
+
+        q($db, "SELECT RELEASE_LOCK('$lockName')");
 
         ok(['logged' => true, 'status' => $asStatus]);
 
