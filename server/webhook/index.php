@@ -2054,6 +2054,256 @@ try {
 
         ok(['date' => $feedDate, 'count' => count($rows), 'complaints' => $rows]);
 
+    // ── Agent Status Log — log a SparkTG status_change_complete event ────────
+    case 'vmm-agent-status-log':
+        if ($METHOD !== 'POST') fail('POST required');
+
+        // Auto-create table on first use
+        q($db, "CREATE TABLE IF NOT EXISTS vmm_agent_status_log (
+            id          INT AUTO_INCREMENT PRIMARY KEY,
+            agent_email VARCHAR(255) NOT NULL,
+            status      INT          NOT NULL,
+            break_id    INT          DEFAULT NULL,
+            break_name  VARCHAR(100) DEFAULT NULL,
+            started_at  DATETIME     NOT NULL,
+            ended_at    DATETIME     DEFAULT NULL,
+            INDEX idx_email_today (agent_email, started_at),
+            INDEX idx_today (started_at)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
+        $asEmail   = e($db, $body['email']     ?? '');
+        $asStatus  = (int)($body['status']     ?? -1);
+        $asBreakId = isset($body['breakId'])   ? (int)$body['breakId'] : null;
+        $asBreakNm = e($db, $body['breakName'] ?? '');
+        $asStarted = e($db, $body['startedAt'] ?? date('Y-m-d H:i:s'));
+
+        if (!$asEmail) fail('email required');
+        if ($asStatus < 0) fail('status required');
+
+        // Close any open row for this agent
+        q($db, "UPDATE vmm_agent_status_log
+                SET ended_at = '$asStarted'
+                WHERE agent_email = '$asEmail' AND ended_at IS NULL");
+
+        // If status = 7 (Offline/Logout) and there's an open row crossing midnight,
+        // close it at midnight first (self-healing for stuck overnight rows)
+        // This is handled implicitly since we set ended_at = startedAt of the new row.
+
+        // Insert new open row
+        $asBreakIdSql = $asBreakId !== null ? (int)$asBreakId : 'NULL';
+        q($db, "INSERT INTO vmm_agent_status_log (agent_email, status, break_id, break_name, started_at)
+                VALUES ('$asEmail', $asStatus, $asBreakIdSql, '$asBreakNm', '$asStarted')");
+
+        ok(['logged' => true, 'status' => $asStatus]);
+
+    // ── Agent Status Report — today's aggregated stats per agent ─────────────
+    case 'vmm-agent-status-report':
+
+        // Auto-create table on first use
+        q($db, "CREATE TABLE IF NOT EXISTS vmm_agent_status_log (
+            id          INT AUTO_INCREMENT PRIMARY KEY,
+            agent_email VARCHAR(255) NOT NULL,
+            status      INT          NOT NULL,
+            break_id    INT          DEFAULT NULL,
+            break_name  VARCHAR(100) DEFAULT NULL,
+            started_at  DATETIME     NOT NULL,
+            ended_at    DATETIME     DEFAULT NULL,
+            INDEX idx_email_today (agent_email, started_at),
+            INDEX idx_today (started_at)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
+        $today = date('Y-m-d');
+
+        // Agents: active Open Mind staff only
+        $arAgents = rows($db, "SELECT id, name, email FROM {$px}users
+            WHERE (is_deleted IS NULL OR is_deleted != 'Yes')
+              AND (status IS NULL OR CAST(status AS CHAR) != '0')
+              AND (email LIKE '%@openmind.in' OR email LIKE '%@openmindserviceslimited.in')
+            ORDER BY name");
+
+        if (!$arAgents) { ok(['agents' => []]); }
+
+        $emails = array_map(fn($u) => "'" . e($db, $u['email']) . "'", $arAgents);
+        $emailList = implode(',', $emails);
+
+        // Today's aggregated seconds per break type, first login, last logout
+        $arStats = rows($db, "SELECT
+            agent_email,
+            MIN(CASE WHEN status != 7 THEN started_at END)                  AS first_login_at,
+            MAX(CASE WHEN status = 7 THEN started_at END)                   AS last_logout_at,
+            SUM(CASE WHEN status = 0
+                THEN TIMESTAMPDIFF(SECOND, started_at, IFNULL(ended_at, NOW())) ELSE 0 END) AS available_s,
+            SUM(CASE WHEN status = 3
+                THEN TIMESTAMPDIFF(SECOND, started_at, IFNULL(ended_at, NOW())) ELSE 0 END) AS short_break_s,
+            SUM(CASE WHEN status = 1
+                THEN TIMESTAMPDIFF(SECOND, started_at, IFNULL(ended_at, NOW())) ELSE 0 END) AS meal_s,
+            SUM(CASE WHEN status = 18
+                THEN TIMESTAMPDIFF(SECOND, started_at, IFNULL(ended_at, NOW())) ELSE 0 END) AS discussion_s,
+            SUM(CASE WHEN status = 7
+                THEN TIMESTAMPDIFF(SECOND, started_at, IFNULL(ended_at, NOW())) ELSE 0 END) AS offline_s,
+            SUM(CASE WHEN break_name LIKE '%New Joinee%' OR break_name LIKE '%NJ Training%'
+                THEN TIMESTAMPDIFF(SECOND, started_at, IFNULL(ended_at, NOW())) ELSE 0 END) AS training_nj_s,
+            SUM(CASE WHEN break_name LIKE '%Process Training%'
+                THEN TIMESTAMPDIFF(SECOND, started_at, IFNULL(ended_at, NOW())) ELSE 0 END) AS training_pr_s,
+            SUM(CASE WHEN break_name LIKE '%Soft Skill%'
+                THEN TIMESTAMPDIFF(SECOND, started_at, IFNULL(ended_at, NOW())) ELSE 0 END) AS softskill_s
+            FROM vmm_agent_status_log
+            WHERE agent_email IN ($emailList)
+              AND DATE(started_at) = '$today'
+            GROUP BY agent_email");
+
+        // Index stats by email
+        $statsMap = [];
+        foreach ($arStats as $st) $statsMap[$st['agent_email']] = $st;
+
+        // Current open status per agent
+        $arOpen = rows($db, "SELECT agent_email, status, break_id, break_name, started_at
+            FROM vmm_agent_status_log
+            WHERE agent_email IN ($emailList) AND ended_at IS NULL
+            ORDER BY started_at DESC");
+        $openMap = [];
+        foreach ($arOpen as $op) {
+            if (!isset($openMap[$op['agent_email']])) $openMap[$op['agent_email']] = $op;
+        }
+
+        // Talk time today from call logs
+        $arTalk = rows($db, "SELECT agent_email,
+            SUM(CASE WHEN disposition LIKE '%answer%' THEN duration_seconds ELSE 0 END) AS talk_s
+            FROM vmm_call_logs
+            WHERE agent_email IN ($emailList)
+              AND DATE(started_at) = '$today'
+            GROUP BY agent_email");
+        $talkMap = [];
+        foreach ($arTalk as $t) $talkMap[$t['agent_email']] = (int)($t['talk_s'] ?? 0);
+
+        // Assemble result
+        $arResult = [];
+        foreach ($arAgents as $u) {
+            $em  = $u['email'];
+            $st  = $statsMap[$em] ?? [];
+            $cur = $openMap[$em]  ?? null;
+            $arResult[] = [
+                'userId'       => $u['id'],
+                'agentName'    => $u['name'],
+                'agentEmail'   => $em,
+                'firstLoginAt' => $st['first_login_at'] ?? null,
+                'lastLogoutAt' => $st['last_logout_at'] ?? null,
+                'availableS'   => (int)($st['available_s']   ?? 0),
+                'talkS'        => $talkMap[$em] ?? 0,
+                'shortBreakS'  => (int)($st['short_break_s'] ?? 0),
+                'mealS'        => (int)($st['meal_s']        ?? 0),
+                'discussionS'  => (int)($st['discussion_s']  ?? 0),
+                'offlineS'     => (int)($st['offline_s']     ?? 0),
+                'trainingNjS'  => (int)($st['training_nj_s'] ?? 0),
+                'trainingPrS'  => (int)($st['training_pr_s'] ?? 0),
+                'softskillS'   => (int)($st['softskill_s']   ?? 0),
+                'currentStatus'   => $cur ? (int)$cur['status']   : null,
+                'currentBreakId'  => $cur ? $cur['break_id']      : null,
+                'currentBreakNm'  => $cur ? $cur['break_name']    : null,
+                'currentSince'    => $cur ? $cur['started_at']    : null,
+            ];
+        }
+
+        ok(['agents' => $arResult, 'asOf' => date('Y-m-d H:i:s')]);
+
+    // ── Agent Fix Status — admin reconcile all agents from SparkTG live API ──
+    case 'vmm-agent-fix-status':
+        if ($METHOD !== 'POST') fail('POST required');
+
+        if (!defined('SPARKTG_SVC_ID') || !defined('SPARKTG_ADMIN_USER') || !defined('SPARKTG_ADMIN_PASS')) {
+            fail('SparkTG admin credentials not configured.', 501);
+        }
+
+        $svcId   = constant('SPARKTG_SVC_ID');
+        $stUser  = constant('SPARKTG_ADMIN_USER');
+        $stPass  = constant('SPARKTG_ADMIN_PASS');
+        $apiUrl  = "https://telephonycloud.co.in/api/v1/agents?svc_id=" . urlencode($svcId);
+
+        $ch = curl_init($apiUrl);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 10);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+        curl_setopt($ch, CURLOPT_HTTPAUTH, CURLAUTH_BASIC);
+        curl_setopt($ch, CURLOPT_USERPWD, "$stUser:$stPass");
+        $resp     = curl_exec($ch);
+        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+
+        if (!$resp || $httpCode !== 200) fail('Could not reach SparkTG live API', 502);
+
+        $liveAgents = json_decode($resp, true);
+        if (!is_array($liveAgents)) fail('Unexpected response from SparkTG');
+
+        $now   = date('Y-m-d H:i:s');
+        $fixed = 0;
+
+        foreach ($liveAgents as $la) {
+            if (!($la['active'] ?? false)) continue;
+
+            $laName = trim($la['name'] ?? '');
+            if (!$laName || strtolower($laName) === 'admin') continue;
+
+            // SparkTG: status=0 → Available; status=2 → on break (break_id = which break)
+            $laStRaw   = (int)($la['status']   ?? 7);
+            $laBreakId = (int)($la['break_id'] ?? 0);
+            $ourStatus = ($laStRaw === 0) ? 0 : $laBreakId;
+            $ourBidSql = $laBreakId > 0 ? $laBreakId : 'NULL';
+
+            // Real start time from SparkTG (epoch-ms → UTC datetime, matches PHP date() timezone)
+            $laTimeMs  = isset($la['time']) ? (int)$la['time'] : 0;
+            $realStart = $laTimeMs > 0 ? date('Y-m-d H:i:s', intval($laTimeMs / 1000)) : $now;
+
+            // Find CRM user by name
+            $nmE  = e($db, $laName);
+            $user = row($db, "SELECT email FROM vmmdb.vmm_users
+                               WHERE name = '$nmE' AND is_deleted='no' AND status='1'
+                               LIMIT 1");
+            if (!$user) continue;
+
+            $email = e($db, $user['email']);
+
+            // Get current open row for this agent
+            $cur = row($db, "SELECT status, break_id, started_at
+                              FROM vmmdb.vmm_agent_status_log
+                              WHERE agent_email='$email' AND ended_at IS NULL
+                              ORDER BY started_at DESC LIMIT 1");
+
+            if ($cur) {
+                $curStatus  = (int)$cur['status'];
+                $curBreakId = $cur['break_id'] !== null ? (int)$cur['break_id'] : 0;
+                $statusSame = ($curStatus === $ourStatus && $curBreakId === $laBreakId);
+
+                if ($statusSame) {
+                    // Same status — only extend backward if SparkTG's real time is earlier
+                    if ($laTimeMs > 0 && $realStart < $cur['started_at']) {
+                        $rsE = e($db, $realStart);
+                        q($db, "UPDATE vmmdb.vmm_agent_status_log SET started_at='$rsE'
+                                WHERE agent_email='$email' AND ended_at IS NULL");
+                        $fixed++;
+                    }
+                    // Otherwise nothing changed — leave the row alone
+                } else {
+                    // Status changed — close old row, open new one with real start time
+                    q($db, "UPDATE vmmdb.vmm_agent_status_log SET ended_at='$now'
+                            WHERE agent_email='$email' AND ended_at IS NULL");
+                    $rsE = e($db, $realStart);
+                    q($db, "INSERT INTO vmmdb.vmm_agent_status_log
+                            (agent_email, status, break_id, break_name, started_at)
+                            VALUES ('$email', $ourStatus, $ourBidSql, '', '$rsE')");
+                    $fixed++;
+                }
+            } else {
+                // No open row — insert with real start time
+                $rsE = e($db, $realStart);
+                q($db, "INSERT INTO vmmdb.vmm_agent_status_log
+                        (agent_email, status, break_id, break_name, started_at)
+                        VALUES ('$email', $ourStatus, $ourBidSql, '', '$rsE')");
+                $fixed++;
+            }
+        }
+
+        ok(['fixed' => $fixed, 'agentsChecked' => count($liveAgents)]);
+
     // ── AI polish (passthrough to n8n) ────────────────────────────────────────
     case 'vmm-ai-polish':
         // Keep this in n8n (OpenAI dependency) — return as-is
