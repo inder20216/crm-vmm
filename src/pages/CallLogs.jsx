@@ -174,7 +174,7 @@ export default function CallLogs() {
       </div>
 
       {/* Stats tiles */}
-      <div className="stats-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(148px,1fr))', marginBottom: 20 }}>
+      <div className="stats-grid cl-stats">
         <div className="stat-card stat-purple">
           <div className="stat-label">Total Calls</div>
           <div className="stat-value">{statsLoading ? '…' : (stats?.total ?? 0)}</div>
@@ -241,6 +241,18 @@ export default function CallLogs() {
             </div>
             <div className="cl-scroll">
               <table className="cl-table">
+                <colgroup>
+                  <col style={{ width: 116 }} />
+                  <col style={{ width: 104 }} />
+                  <col style={{ width: 190 }} />
+                  <col style={{ width: 132 }} />
+                  <col style={{ width: 132 }} />
+                  <col style={{ width: 82 }} />
+                  <col style={{ width: 150 }} />
+                  <col style={{ width: 168 }} />
+                  <col style={{ width: 88 }} />
+                  <col style={{ width: 78 }} />
+                </colgroup>
                 <thead>
                   <tr>
                     <th>Time</th>
@@ -283,8 +295,8 @@ export default function CallLogs() {
                           </span>
                         </td>
                         <td><span className="cl-duration">{dur(row.duration_seconds)}</span></td>
-                        <td><span className="cl-agent">{agentName}</span></td>
-                        <td>
+                        <td title={agentName}><span className="cl-agent">{agentName}</span></td>
+                        <td title={row.contact_name || ''}>
                           <span className={row.contact_name ? 'cl-contact' : 'cl-muted'}>
                             {row.contact_name || '—'}
                           </span>
