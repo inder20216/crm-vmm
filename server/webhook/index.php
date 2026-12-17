@@ -784,12 +784,27 @@ try {
         $clWh = implode(' AND ', $clWhere);
 
         $clTotal = (int)(row($db, "SELECT COUNT(*) AS cnt FROM vmmdb.vmm_call_logs WHERE $clWh")['cnt'] ?? 0);
-        $clLogs  = rows($db, "SELECT id, call_txn_id, direction, phone, called_number,
-                                      agent_email, disposition, duration_seconds,
-                                      started_at, ended_at, recording_url, source
-                               FROM vmmdb.vmm_call_logs
+        $clLogs  = rows($db, "SELECT cl.id, cl.call_txn_id, cl.direction, cl.phone, cl.called_number,
+                                      cl.agent_email, cl.disposition, cl.duration_seconds,
+                                      cl.started_at, cl.ended_at, cl.recording_url, cl.source,
+                                      COALESCE(NULLIF(TRIM(u.name), ''), SUBSTRING_INDEX(cl.agent_email, '@', 1)) AS agent_name,
+                                      e.name AS contact_name,
+                                      e.code AS contact_code,
+                                      e.designation AS contact_designation,
+                                      s.storecode AS contact_store_code,
+                                      s.storename AS contact_store_name
+                               FROM vmmdb.vmm_call_logs cl
+                               LEFT JOIN vmmdb.vmm_users u ON LOWER(u.email) = LOWER(cl.agent_email)
+                               LEFT JOIN vmmdb.vmm_employees e ON e.mobileno = cl.phone AND e.is_deleted = 'No' AND e.status = '1'
+                               LEFT JOIN (
+                                   SELECT cs.empid, st.storecode, st.storename
+                                   FROM vmmdb.vmm_complaintstores cs
+                                   JOIN vmmdb.vmm_stores st ON st.id = cs.storeid AND st.is_deleted = 'No'
+                                   ORDER BY cs.id DESC
+                               ) s ON s.empid = e.id
                                WHERE $clWh
-                               ORDER BY started_at DESC, id DESC
+                               GROUP BY cl.id
+                               ORDER BY cl.started_at DESC, cl.id DESC
                                LIMIT $clLimit OFFSET $clOffset");
         ok(['logs' => $clLogs, 'total' => $clTotal]);
 

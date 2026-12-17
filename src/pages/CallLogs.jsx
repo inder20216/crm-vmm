@@ -190,8 +190,8 @@ export default function CallLogs() {
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 14 }}>
         <form onSubmit={e => { e.preventDefault(); setQ(search.trim()); setOffset(0); }} style={{ display: 'flex', gap: 0 }}>
           <input value={search} onChange={e => setSearch(e.target.value)}
-            placeholder="Search phone, agent, txn ID…"
-            style={{ padding: '7px 12px', border: '1px solid #e2e8f0', borderRadius: '7px 0 0 7px', fontSize: 13, width: 230, outline: 'none' }} />
+            placeholder="Search phone, agent, transaction ID…"
+            style={{ padding: '7px 12px', border: '1px solid #e2e8f0', borderRadius: '7px 0 0 7px', fontSize: 13, width: 280, outline: 'none' }} />
           <button type="submit"
             style={{ padding: '7px 12px', border: '1px solid #e2e8f0', borderLeft: 'none', borderRadius: '0 7px 7px 0', background: '#f8fafc', fontSize: 13, cursor: 'pointer' }}>
             🔍
@@ -237,15 +237,17 @@ export default function CallLogs() {
               </span>
             </div>
             <div style={{ overflowX: 'auto' }}>
-              <table className="dash-table" style={{ minWidth: 680 }}>
+              <table className="dash-table" style={{ minWidth: 980 }}>
                 <thead>
                   <tr>
                     <th>Time</th>
                     <th>Type</th>
+                    <th>Transaction ID</th>
                     <th>Phone</th>
                     <th>Outcome</th>
                     <th>Duration</th>
                     <th>Agent</th>
+                    <th>Case / Contact</th>
                     <th>Source</th>
                     <th>Recording</th>
                   </tr>
@@ -253,7 +255,13 @@ export default function CallLogs() {
                 <tbody>
                   {logs.map((row, i) => {
                     const answered = (row.disposition || '').toLowerCase().includes('answer');
-                    const isIn     = row.direction !== 'outbound';
+                    const isIn = row.direction !== 'outbound';
+                    const agentName = row.agent_name || (row.agent_email ? row.agent_email.split('@')[0] : '—');
+                    const contactParts = [
+                      row.contact_name,
+                      row.contact_code ? `(${row.contact_code})` : '',
+                      row.contact_store_name || row.contact_store_code ? `${row.contact_store_name || row.contact_store_code}` : '',
+                    ].filter(Boolean);
                     return (
                       <tr key={row.id || i}>
                         <td style={{ fontSize: 12, whiteSpace: 'nowrap' }}>{stamp(row.started_at)}</td>
@@ -263,8 +271,11 @@ export default function CallLogs() {
                             background: isIn ? '#eff6ff' : '#faf5ff',
                             color: isIn ? '#1d4ed8' : '#7c3aed',
                           }}>
-                            {isIn ? '↙ In' : '↗ Out'}
+                            {isIn ? 'Inbound' : 'Outbound'}
                           </span>
+                        </td>
+                        <td style={{ fontFamily: 'monospace', fontSize: 12, maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis' }} title={row.call_txn_id || ''}>
+                          {row.call_txn_id || '—'}
                         </td>
                         <td style={{ fontWeight: 600, fontFamily: 'monospace', fontSize: 13 }}>{row.phone || '—'}</td>
                         <td>
@@ -277,8 +288,9 @@ export default function CallLogs() {
                           </span>
                         </td>
                         <td style={{ fontFamily: 'monospace', fontSize: 13 }}>{dur(row.duration_seconds)}</td>
-                        <td style={{ fontSize: 12 }}>
-                          {row.agent_email ? row.agent_email.split('@')[0] : '—'}
+                        <td style={{ fontSize: 12 }}>{agentName}</td>
+                        <td style={{ fontSize: 12, maxWidth: 260 }}>
+                          {contactParts.length ? contactParts.join(' · ') : '—'}
                         </td>
                         <td style={{ fontSize: 11 }}>
                           <span style={{
