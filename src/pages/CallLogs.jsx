@@ -247,7 +247,7 @@ export default function CallLogs() {
                     <th>Outcome</th>
                     <th>Duration</th>
                     <th>Agent</th>
-                    <th>Case / Contact</th>
+                    <th>Contact Name</th>
                     <th>Source</th>
                     <th>Recording</th>
                   </tr>
@@ -257,11 +257,7 @@ export default function CallLogs() {
                     const answered = (row.disposition || '').toLowerCase().includes('answer');
                     const isIn = row.direction !== 'outbound';
                     const agentName = row.agent_name || (row.agent_email ? row.agent_email.split('@')[0] : '—');
-                    const contactParts = [
-                      row.contact_name,
-                      row.contact_code ? `(${row.contact_code})` : '',
-                      row.contact_store_name || row.contact_store_code ? `${row.contact_store_name || row.contact_store_code}` : '',
-                    ].filter(Boolean);
+                    // Contact name is taken directly from vmmdb employees via the phone join in API.
                     return (
                       <tr key={row.id || i}>
                         <td style={{ fontSize: 12, whiteSpace: 'nowrap' }}>{stamp(row.started_at)}</td>
@@ -289,8 +285,8 @@ export default function CallLogs() {
                         </td>
                         <td style={{ fontFamily: 'monospace', fontSize: 13 }}>{dur(row.duration_seconds)}</td>
                         <td style={{ fontSize: 12 }}>{agentName}</td>
-                        <td style={{ fontSize: 12, maxWidth: 260 }}>
-                          {contactParts.length ? contactParts.join(' · ') : '—'}
+                        <td style={{ fontSize: 12, maxWidth: 280 }}>
+                          {row.contact_name || '—'}
                         </td>
                         <td style={{ fontSize: 11 }}>
                           <span style={{
