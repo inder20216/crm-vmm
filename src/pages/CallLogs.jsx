@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { vmm } from '../api/vmm';
+import './CallLogs.css';
 
 const isoDate = (d) => d.toISOString().split('T')[0];
 
@@ -18,6 +19,16 @@ function dur(s) {
 function stamp(iso) {
   if (!iso) return '—';
   return new Date(iso).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
+}
+
+// Split the timestamp across two lines so the Time column stays narrow.
+function datePart(iso) {
+  if (!iso) return '—';
+  return new Date(iso).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+}
+function timePart(iso) {
+  if (!iso) return '';
+  return new Date(iso).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false });
 }
 
 export default function CallLogs() {
@@ -139,7 +150,7 @@ export default function CallLogs() {
   const hasFilters = direction || disposition || q;
 
   return (
-    <div className="dashboard">
+    <div className="dashboard calllogs-page">
       {/* Header + date range */}
       <div className="dash-top">
         <div className="page-heading">
@@ -187,57 +198,49 @@ export default function CallLogs() {
       </div>
 
       {/* Filter bar */}
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 14 }}>
-        <form onSubmit={e => { e.preventDefault(); setQ(search.trim()); setOffset(0); }} style={{ display: 'flex', gap: 0 }}>
+      <div className="cl-toolbar">
+        <form onSubmit={e => { e.preventDefault(); setQ(search.trim()); setOffset(0); }} className="cl-search">
           <input value={search} onChange={e => setSearch(e.target.value)}
             placeholder="Search phone, agent, transaction ID…"
-            style={{ padding: '7px 12px', border: '1px solid #e2e8f0', borderRadius: '7px 0 0 7px', fontSize: 13, width: 280, outline: 'none' }} />
-          <button type="submit"
-            style={{ padding: '7px 12px', border: '1px solid #e2e8f0', borderLeft: 'none', borderRadius: '0 7px 7px 0', background: '#f8fafc', fontSize: 13, cursor: 'pointer' }}>
-            🔍
-          </button>
+            className="cl-input" />
+          <button type="submit" className="cl-btn" aria-label="Search">🔍</button>
         </form>
-        <select value={direction} onChange={e => { setDirection(e.target.value); setOffset(0); }}
-          style={{ padding: '7px 10px', border: '1px solid #e2e8f0', borderRadius: 7, fontSize: 13, background: '#fff' }}>
+        <select value={direction} onChange={e => { setDirection(e.target.value); setOffset(0); }} className="cl-select">
           <option value="">All directions</option>
-          <option value="inbound">Inbound ↙</option>
-          <option value="outbound">Outbound ↗</option>
+          <option value="inbound">Inbound</option>
+          <option value="outbound">Outbound</option>
         </select>
-        <select value={disposition} onChange={e => { setDisposition(e.target.value); setOffset(0); }}
-          style={{ padding: '7px 10px', border: '1px solid #e2e8f0', borderRadius: 7, fontSize: 13, background: '#fff' }}>
+        <select value={disposition} onChange={e => { setDisposition(e.target.value); setOffset(0); }} className="cl-select">
           <option value="">All outcomes</option>
           <option value="answered">Answered</option>
           <option value="missed">Missed / Not connected</option>
         </select>
         {hasFilters && (
-          <button onClick={clearFilters}
-            style={{ padding: '7px 12px', border: '1px solid #e2e8f0', borderRadius: 7, fontSize: 12, background: '#fff', cursor: 'pointer', color: '#64748b' }}>
-            Clear
-          </button>
+          <button onClick={clearFilters} className="cl-btn cl-btn-ghost">Clear</button>
         )}
+        <span className="cl-spacer" />
         <button onClick={() => { setOffset(0); fetchLogs({ from, to, direction, disposition, q, limit: LIMIT, offset: 0 }); fetchStats(from, to); }}
-          style={{ padding: '7px 14px', background: '#7c3aed', color: '#fff', border: 'none', borderRadius: 7, fontSize: 13, cursor: 'pointer', marginLeft: 'auto' }}>
+          className="cl-btn cl-btn-primary">
           ↺ Refresh
         </button>
       </div>
 
       {/* Table card */}
-      <div className="dash-card">
-        {error && <p style={{ color: '#b91c1c', padding: '10px 16px', margin: 0, fontSize: 13 }}>{error}</p>}
+      <div className="cl-card">
+        {error && <p className="cl-error">{error}</p>}
 
         {loading && !logs ? (
-          <p style={{ padding: 24, color: '#94a3b8', textAlign: 'center', margin: 0 }}>Loading…</p>
+          <p className="cl-msg">Loading…</p>
         ) : logs && logs.length === 0 ? (
-          <p style={{ padding: 24, color: '#94a3b8', textAlign: 'center', margin: 0 }}>No calls for this period or filter.</p>
+          <p className="cl-msg">No calls for this period or filter.</p>
         ) : logs ? (
           <>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 16px 4px' }}>
-              <span style={{ fontSize: 12, color: '#94a3b8' }}>
-                Showing {logs.length} of {total} calls
-              </span>
+            <div className="cl-card-bar">
+              <span className="cl-card-title">Call activity</span>
+              <span className="cl-count">Showing {logs.length} of {total} calls</span>
             </div>
-            <div style={{ overflowX: 'auto' }}>
-              <table className="dash-table" style={{ minWidth: 980 }}>
+            <div className="cl-scroll">
+              <table className="cl-table">
                 <thead>
                   <tr>
                     <th>Time</th>
@@ -257,51 +260,40 @@ export default function CallLogs() {
                     const answered = (row.disposition || '').toLowerCase().includes('answer');
                     const isIn = row.direction !== 'outbound';
                     const agentName = row.agent_name || (row.agent_email ? row.agent_email.split('@')[0] : '—');
-                    // Contact name is taken directly from vmmdb employees via the phone join in API.
+                    // Contact name comes straight from vmmdb employees via the phone join in the API.
                     return (
                       <tr key={row.id || i}>
-                        <td style={{ fontSize: 12, whiteSpace: 'nowrap' }}>{stamp(row.started_at)}</td>
+                        <td title={stamp(row.started_at)}>
+                          <span className="cl-date">{datePart(row.started_at)}</span>
+                          <span className="cl-time">{timePart(row.started_at)}</span>
+                        </td>
                         <td>
-                          <span style={{
-                            fontSize: 11, fontWeight: 700, padding: '2px 7px', borderRadius: 4,
-                            background: isIn ? '#eff6ff' : '#faf5ff',
-                            color: isIn ? '#1d4ed8' : '#7c3aed',
-                          }}>
+                          <span className={`cl-type ${isIn ? 'cl-type-in' : 'cl-type-out'}`}>
+                            <span className="cl-arrow">{isIn ? '↙' : '↗'}</span>
                             {isIn ? 'Inbound' : 'Outbound'}
                           </span>
                         </td>
-                        <td style={{ fontFamily: 'monospace', fontSize: 12, maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis' }} title={row.call_txn_id || ''}>
-                          {row.call_txn_id || '—'}
-                        </td>
-                        <td style={{ fontWeight: 600, fontFamily: 'monospace', fontSize: 13 }}>{row.phone || '—'}</td>
                         <td>
-                          <span style={{
-                            fontSize: 11, fontWeight: 700, padding: '2px 7px', borderRadius: 4,
-                            background: answered ? '#dcfce7' : '#fee2e2',
-                            color: answered ? '#166534' : '#991b1b',
-                          }}>
+                          <span className="cl-txn" title={row.call_txn_id || ''}>{row.call_txn_id || '—'}</span>
+                        </td>
+                        <td><span className="cl-phone">{row.phone || '—'}</span></td>
+                        <td>
+                          <span className={`cl-outcome ${answered ? 'cl-ok' : 'cl-bad'}`}>
                             {row.disposition || 'unknown'}
                           </span>
                         </td>
-                        <td style={{ fontFamily: 'monospace', fontSize: 13 }}>{dur(row.duration_seconds)}</td>
-                        <td style={{ fontSize: 12 }}>{agentName}</td>
-                        <td style={{ fontSize: 12, maxWidth: 280 }}>
-                          {row.contact_name || '—'}
-                        </td>
-                        <td style={{ fontSize: 11 }}>
-                          <span style={{
-                            background: row.source === 'webhook' ? '#ede9fe' : '#f1f5f9',
-                            color: row.source === 'webhook' ? '#5b21b6' : '#475569',
-                            padding: '2px 6px', borderRadius: 4, fontWeight: 600,
-                          }}>
-                            {row.source || 'widget'}
+                        <td><span className="cl-duration">{dur(row.duration_seconds)}</span></td>
+                        <td><span className="cl-agent">{agentName}</span></td>
+                        <td>
+                          <span className={row.contact_name ? 'cl-contact' : 'cl-muted'}>
+                            {row.contact_name || '—'}
                           </span>
                         </td>
+                        <td><span className="cl-source">{row.source || 'widget'}</span></td>
                         <td>
                           {row.recording_url
-                            ? <a href={row.recording_url} target="_blank" rel="noopener noreferrer"
-                                style={{ color: '#7c3aed', fontSize: 12, fontWeight: 600, textDecoration: 'none' }}>▶ Play</a>
-                            : '—'}
+                            ? <a href={row.recording_url} target="_blank" rel="noopener noreferrer" className="cl-play">▶ Play</a>
+                            : <span className="cl-muted">—</span>}
                         </td>
                       </tr>
                     );
@@ -310,15 +302,11 @@ export default function CallLogs() {
               </table>
             </div>
             {logs.length < total && (
-              <div style={{ display: 'flex', gap: 8, margin: '12px 16px' }}>
-                <button onClick={loadMore} disabled={loading || loadingAll}
-                  style={{ flex: 1, padding: '9px 0', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 7,
-                    cursor: loading || loadingAll ? 'not-allowed' : 'pointer', fontSize: 13, color: '#475569' }}>
+              <div className="cl-more">
+                <button onClick={loadMore} disabled={loading || loadingAll} className="cl-btn">
                   {loading ? 'Loading…' : `Load more (${total - logs.length} remaining)`}
                 </button>
-                <button onClick={loadAll} disabled={loading || loadingAll}
-                  style={{ flex: 1, padding: '9px 0', background: '#7c3aed', color: '#fff', border: 'none', borderRadius: 7,
-                    cursor: loading || loadingAll ? 'not-allowed' : 'pointer', fontSize: 13, fontWeight: 700 }}>
+                <button onClick={loadAll} disabled={loading || loadingAll} className="cl-btn cl-btn-primary">
                   {loadingAll ? 'Loading all…' : `Load all ${total}`}
                 </button>
               </div>

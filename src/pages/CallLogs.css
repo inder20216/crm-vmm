@@ -1,0 +1,206 @@
+/* Call Logs — scoped additions so this dense table stays readable.
+   Only affects the Call Logs page; shared .dash-* classes are untouched. */
+
+.calllogs-page { max-width: 1440px; }
+
+/* ── Filter / action toolbar ─────────────────────────────────────────────── */
+.cl-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+.cl-search { display: flex; align-items: center; }
+.cl-input, .cl-select {
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #fff;
+  color: #334155;
+  font-size: 13px;
+  outline: none;
+}
+.cl-input { width: 290px; border-radius: 8px 0 0 8px; }
+.cl-input:focus { border-color: #7c3aed; }
+.cl-select { cursor: pointer; }
+.cl-btn {
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #fff;
+  color: #475569;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cl-btn:hover:not(:disabled) { border-color: #7c3aed; color: #6d28d9; }
+.cl-btn:disabled { opacity: .55; cursor: not-allowed; }
+.cl-search .cl-btn {
+  padding: 0 12px;
+  border-left: none;
+  border-radius: 0 8px 8px 0;
+  background: #f8fafc;
+}
+.cl-btn-primary { background: #7c3aed; border-color: #7c3aed; color: #fff; }
+.cl-btn-primary:hover:not(:disabled) { background: #6d28d9; color: #fff; }
+.cl-btn-ghost { border-color: transparent; background: transparent; color: #64748b; }
+.cl-spacer { flex: 1 1 auto; }
+
+/* ── Table card ─────────────────────────────────────────────────────────── */
+.cl-card {
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  overflow: hidden;
+}
+.cl-card-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 14px 18px;
+  border-bottom: 1px solid #f1f5f9;
+}
+.cl-card-title { font-size: 14px; font-weight: 700; color: #1e293b; }
+.cl-count {
+  font-size: 12px;
+  font-weight: 600;
+  color: #64748b;
+  background: #f1f5f9;
+  padding: 4px 12px;
+  border-radius: 20px;
+}
+.cl-scroll { overflow-x: auto; }
+
+.cl-table {
+  width: 100%;
+  min-width: 1240px;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 13px;
+}
+.cl-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  text-align: left;
+  padding: 12px 16px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .05em;
+  color: #64748b;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+  white-space: nowrap;
+}
+.cl-table td {
+  padding: 14px 16px;
+  border-bottom: 1px solid #f1f5f9;
+  color: #374151;
+  vertical-align: middle;
+}
+.cl-table tbody tr:nth-child(even) td { background: #fcfcfe; }
+.cl-table tbody tr:hover td { background: #f5f3ff; }
+.cl-table tbody tr:last-child td { border-bottom: none; }
+
+/* ── Cell contents ──────────────────────────────────────────────────────── */
+.cl-date {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: #334155;
+  white-space: nowrap;
+}
+.cl-time {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+}
+.cl-type {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.cl-type-in  { color: #1d4ed8; }
+.cl-type-out { color: #7c3aed; }
+.cl-arrow { font-size: 14px; line-height: 1; }
+.cl-txn, .cl-phone {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: nowrap;
+}
+.cl-txn {
+  display: block;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  color: #475569;
+}
+.cl-phone { font-size: 13px; font-weight: 700; color: #1e1b4b; }
+.cl-outcome {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 20px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.cl-ok  { background: #dcfce7; color: #166534; }
+.cl-bad { background: #fee2e2; color: #991b1b; }
+.cl-duration {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: #334155;
+  white-space: nowrap;
+}
+.cl-agent   { font-size: 12px; font-weight: 600; color: #334155; }
+.cl-contact { font-size: 12px; color: #475569; }
+.cl-muted   { color: #cbd5e1; }
+.cl-source  { font-size: 11px; color: #94a3b8; text-transform: capitalize; white-space: nowrap; }
+.cl-play {
+  color: #7c3aed;
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.cl-play:hover { text-decoration: underline; }
+
+/* ── Pagination / states ────────────────────────────────────────────────── */
+.cl-more {
+  display: flex;
+  gap: 10px;
+  padding: 16px 18px;
+  border-top: 1px solid #f1f5f9;
+}
+.cl-more .cl-btn { flex: 1; height: 40px; }
+.cl-msg {
+  padding: 40px 20px;
+  text-align: center;
+  color: #94a3b8;
+  font-size: 13px;
+  margin: 0;
+}
+.cl-error {
+  padding: 12px 18px;
+  margin: 0;
+  background: #fef2f2;
+  color: #b91c1c;
+  font-size: 13px;
+}
+
+@media (max-width: 900px) {
+  .calllogs-page { padding: 20px 16px; }
+  .cl-input { width: 220px; }
+}
