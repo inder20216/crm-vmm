@@ -2,7 +2,6 @@ import { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { vmm, DEMO_MODE } from '../../api/vmm';
 import { useAuth } from '../../context/AuthContext';
-
 const ATTACHMENT_MANDATORY = ['Breakdown', 'Repair'];
 
 // The VMM complaint workflow, shown step by step below Source of Complaint
@@ -487,40 +486,6 @@ export default function CaseLoggingForm() {
     }
   };
 
-  // Auto-fetch the store's AMC vendor only when the warranty is "Under AMC"
-  // (Under Warranty uses the brand map instead). The guard is cleared whenever
-  // AMC is left so switching Warranty → AMC always performs a fresh lookup.
-  useEffect(() => {
-    const product   = form.productName;
-    const storeCode = form.storeCode;
-    if (!product || !storeCode || wf.warranty !== 'Under AMC' || !isAmcLookupProduct(product)) {
-      amcLookupKeyRef.current = '';
-      amcRequestIdRef.current += 1;
-      setAmcStatus('idle');
-      return;
-    }
-    const key = `${storeCode}|${norm(product)}`;
-    if (amcLookupKeyRef.current === key) return;
-    amcLookupKeyRef.current = key;
-    const requestId = ++amcRequestIdRef.current;
-    setAmcStatus('loading');
-    vmm.getPortalAmcVendor(storeCode, product)
-      .then(res => {
-        if (requestId !== amcRequestIdRef.current || !isPortalAmcActive(product)) return;
-        if (res.found && res.vendor) {
-          setForm(f => ({ ...f, vendorName: res.vendor }));
-          setAmcStatus(res.notApplicable ? 'not-applicable' : 'found');
-        } else {
-          setForm(f => ({ ...f, vendorName: '' }));
-          setAmcStatus('error');
-        }
-      })
-      .catch(() => {
-        if (requestId !== amcRequestIdRef.current || !isPortalAmcActive(product)) return;
-        setForm(f => ({ ...f, vendorName: '' }));
-        setAmcStatus('error');
-      });
-  }, [form.productName, form.storeCode, wf.warranty]);
 
   const normaliseOpenComplaints = (list) => (list || [])
     .map(c => ({
@@ -788,6 +753,7 @@ export default function CaseLoggingForm() {
         if (!res.success) { setSubmitErr(res.message || 'Logging failed'); setSubmitting(false); return; }
 
         const singleResult = { ...res, productLocation: singlePayload.productLocation };
+        const allResults = [singleResult];
 
         vmm.sendEscalationEmail({
           ...emailBase,
@@ -1204,6 +1170,33 @@ export default function CaseLoggingForm() {
               )}
 
             </div>
+
+            {/* Recent complaints for this store */}
+            {(loadingRecent || recentComplaints.length > 0) && (
+              <div className="rcl-wrap" style={{ padding: '10px 16px 12px' }}>
+                <div className="rcl-title">
+                  Recent complaints — {form.storeName || form.storeCode || ''}
+                  {recentComplaints.length > 0 && (
+                    <span className="rcl-count">{recentComplaints.length}</span>
+                  )}
+                </div>
+                {loadingRecent ? (
+                  <p className="rcl-loading">Loading…</p>
+                ) : (
+                  <div className="rcl-rows">
+                    {recentComplaints.map((c, idx) => (
+                      <div key={idx} className="rcl-row">
+                        <span className="rcl-no">{c.complaintno || `#${c.complaintid}`}</span>
+                        <span className="rcl-product" title={c.productname}>{c.productname || '—'}</span>
+                        <span className="rcl-nature" title={c.natureofproblem}>{c.natureofproblem || '—'}</span>
+                        <span className={`rcl-status rcl-s-${(c.status || 'unknown').toLowerCase().replace(/[\s/]+/g, '-')}`}>{c.status || '—'}</span>
+                        <span className="rcl-date">{c.created ? new Date(c.created).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : '—'}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
 

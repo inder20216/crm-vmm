@@ -117,6 +117,21 @@ export default function DialerPanel() {
           break;
         }
 
+        // Agent status change — feeds vmm_agent_status_log (supervisor report)
+        case 'status_change_complete': {
+          if (!currentUser?.email) break;
+          const sc = data?.status ?? data?.status_id ?? null;
+          if (sc === null || sc === undefined) break;
+          vmm.logAgentStatus({
+            email:     currentUser.email,
+            status:    sc,
+            breakId:   data?.break_id   ?? data?.breakId   ?? null,
+            breakName: data?.break_name ?? data?.breakName ?? '',
+            startedAt: new Date().toISOString().replace('T', ' ').slice(0, 19),
+          }).then(() => vmm.fixAgentStatus()).catch(() => {});
+          break;
+        }
+
         // SparkTG explicit failure events — fire immediately, no duration guessing
         case 'CallFailed':
         case 'call_failed':
