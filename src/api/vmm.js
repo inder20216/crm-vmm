@@ -85,6 +85,38 @@ async function getEmployeeList() {
   return employeeListPromise;
 }
 
+// Full SQL employee directory, cached for the session. Unlike vmm-sp-employee
+// this endpoint accepts no filter and returns every active employee, which lets
+// the Call Logs page resolve contact names even when the deployed call-log API
+// still returns an older payload without contact_name.
+let employeeDirectoryPromise = null;
+async function getEmployeeDirectory() {
+  if (!employeeDirectoryPromise) {
+    employeeDirectoryPromise = get(PHP, 'vmm-employees-list')
+      .then(r => r.employees || [])
+      .catch(() => {
+        employeeDirectoryPromise = null;
+        return [];
+      });
+  }
+  return employeeDirectoryPromise;
+}
+
+function buildEmployeePhoneNames(employees) {
+  const names = new Map();
+  (employees || []).forEach(emp => {
+    const name = String(emp.name || '').trim();
+    if (!name) return;
+    [emp.mobileno, emp.alternative].forEach(phone => {
+      const key = missedPhoneKey(phone || '');
+      if (!key) return;
+      // Prefer a readable name over a numeric code-style placeholder.
+      if (!names.has(key) || /^\d+$/.test(names.get(key))) names.set(key, name);
+    });
+  });
+  return names;
+}
+
 async function post(base, path, body) {
   const r = await fetch(`${base}/${path}`, {
     method: 'POST',
@@ -445,6 +477,22 @@ export const vmm = {
   claimMissedCall: (data)   => post(PHP, 'vmm-claim-missed-call', data),
 
   // ── Call Logs page ───────────────────────────────────────────────────────
-  getCallLogs:  (params = {}) => get(PHP, 'vmm-call-logs',  params),
+  getCallLogs: async (params = {}) => {
+    const res = await get(PHP, 'vmm-call-logs', params);
+    const logs = res.logs || [];
+    if (logs.every(row => row.contact_name)) return res;
+
+    // Fallback for servers still running the older call-log query: resolve the
+    // name from the same SQL employee master used by the employee screens.
+    const names = buildEmployeePhoneNames(await getEmployeeDirectory());
+    if (!names.size) return res;
+    return {
+      ...res,
+      logs: logs.map(row => ({
+        ...row,
+        contact_name: row.contact_name || names.get(missedPhoneKey(row.phone || '')) || '',
+      })),
+    };
+  },
   getCallStats: (params = {}) => get(PHP, 'vmm-call-stats', params),
 };

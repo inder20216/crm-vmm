@@ -72,6 +72,31 @@ function sqlList($db, $values) {
         return ($v === null || $v === '') ? 'NULL' : "'" . e($db, $v) . "'";
     }, $values));
 }
+// Normalised phone key for SQL joins: strips separators/country code and keeps
+// the last 10 digits, so +91XXXXXXXXXX, 0XXXXXXXXXX and XXXXXXXXXX all match.
+function phoneKeySql($col) {
+    $d = "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE($col,''),' ',''),'-',''),'+',''),'(',''),')','')";
+    return "IF(LENGTH($d)>=10, RIGHT($d,10), '')";
+}
+
+// LEFT JOIN snippet: resolve a normalised phone to a name from the SQL employee master.
+// Checks both primary and alternative mobile numbers so either format yields a name.
+function contactNameLookupJoin($alias, $callKey) {
+    $mobileKey = phoneKeySql('mobileno');
+    $altKey    = phoneKeySql('alternative');
+    return "LEFT JOIN (
+        SELECT pkey, MAX(name) AS name FROM (
+            SELECT $mobileKey AS pkey, name
+            FROM vmmdb.vmm_employees
+            WHERE is_deleted = 'No' AND name IS NOT NULL AND name <> ''
+            UNION ALL
+            SELECT $altKey AS pkey, name
+            FROM vmmdb.vmm_employees
+            WHERE is_deleted = 'No' AND name IS NOT NULL AND name <> ''
+              AND alternative IS NOT NULL AND alternative <> ''
+        ) n GROUP BY pkey
+    ) {$alias} ON {$alias}.pkey = {$callKey};
+}
 
 // ── Route ─────────────────────────────────────────────────────────────────────
 $uri    = trim(parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), '/');
@@ -657,14 +682,16 @@ try {
 
         // 15-day lookback, ordered with a stable id tie-break so the client and
         // server see callbacks in the same order.
+        $mcCallKey = phoneKeySql('cl.phone');
+        $mcLookup  = contactNameLookupJoin('x', $mcCallKey);
         $mcRows = rows($db, "SELECT cl.id, cl.phone, cl.direction, cl.disposition,
-                                     cl.duration_seconds, cl.started_at,
-                                     e.name AS contact_name
-                              FROM vmmdb.vmm_call_logs cl
-                              LEFT JOIN vmmdb.vmm_employees e ON e.mobileno = cl.phone AND e.is_deleted = 'No'
-                              WHERE cl.phone != ''
-                                AND cl.started_at >= DATE_SUB(NOW(), INTERVAL 15 DAY)
-                              ORDER BY cl.started_at ASC, cl.id ASC");
+                                      cl.duration_seconds, cl.started_at,
+                                      x.name AS contact_name
+                               FROM vmmdb.vmm_call_logs cl
+                               $mcLookup
+                               WHERE cl.phone != ''
+                                 AND cl.started_at >= DATE_SUB(NOW(), INTERVAL 15 DAY)
+                               ORDER BY cl.started_at ASC, cl.id ASC");
 
         // Mirror missedPhoneKey(), missed-disposition and connected-call rules
         // from src/utils/missedCalls.js so client and server agree on stages.
@@ -784,26 +811,17 @@ try {
         $clWh = implode(' AND ', $clWhere);
 
         $clTotal = (int)(row($db, "SELECT COUNT(*) AS cnt FROM vmmdb.vmm_call_logs WHERE $clWh")['cnt'] ?? 0);
+        $clCallKey = phoneKeySql('cl.phone');
+        $clLookup  = contactNameLookupJoin('x', $clCallKey);
         $clLogs  = rows($db, "SELECT cl.id, cl.call_txn_id, cl.direction, cl.phone, cl.called_number,
                                       cl.agent_email, cl.disposition, cl.duration_seconds,
                                       cl.started_at, cl.ended_at, cl.recording_url, cl.source,
                                       COALESCE(NULLIF(TRIM(u.name), ''), SUBSTRING_INDEX(cl.agent_email, '@', 1)) AS agent_name,
-                                      e.name AS contact_name,
-                                      e.code AS contact_code,
-                                      e.designation AS contact_designation,
-                                      s.storecode AS contact_store_code,
-                                      s.storename AS contact_store_name
+                                      x.name AS contact_name
                                FROM vmmdb.vmm_call_logs cl
                                LEFT JOIN vmmdb.vmm_users u ON LOWER(u.email) = LOWER(cl.agent_email)
-                               LEFT JOIN vmmdb.vmm_employees e ON e.mobileno = cl.phone AND e.is_deleted = 'No' AND e.status = '1'
-                               LEFT JOIN (
-                                   SELECT cs.empid, st.storecode, st.storename
-                                   FROM vmmdb.vmm_complaintstores cs
-                                   JOIN vmmdb.vmm_stores st ON st.id = cs.storeid AND st.is_deleted = 'No'
-                                   ORDER BY cs.id DESC
-                               ) s ON s.empid = e.id
+                               $clLookup
                                WHERE $clWh
-                               GROUP BY cl.id
                                ORDER BY cl.started_at DESC, cl.id DESC
                                LIMIT $clLimit OFFSET $clOffset");
         ok(['logs' => $clLogs, 'total' => $clTotal]);
