@@ -249,6 +249,7 @@ export default function CaseLoggingForm() {
   const [showOpenComplaints, setShowOpenComplaints] = useState(false);
   const [warrantyQty,      setWarrantyQty]      = useState(0);
   const [multipleUnits,    setMultipleUnits]    = useState(false);
+  const [multipleLocations, setMultipleLocations] = useState(false);
   const [warrantyVendor,   setWarrantyVendor]   = useState('');
   const [showConfirm,      setShowConfirm]      = useState(false);
   const [amcStatus,        setAmcStatus]        = useState('idle'); // idle|loading|found|not-applicable|error
@@ -336,6 +337,7 @@ export default function CaseLoggingForm() {
   const isAmcManualMode  = wf.warranty === 'Under AMC' && !isAutoRouted && !isAmcWebhookMode;
   const isBrandMode      = wf.warranty === 'Under Warranty' && !isAutoRouted;
   const isPlainVendorMode = !!wf.warranty && !isAutoRouted && !isAmcWebhookMode && !isAmcManualMode && !isBrandMode;
+  const locationDisplay  = multipleLocations && !multipleUnits ? 'Multiple locations' : form.productLocation;
 
   // "Under Warranty" uses the portal's product→brand map; AMC is filled from the
   // store webhook, and other statuses keep the full live SQL vendor list.
@@ -540,7 +542,8 @@ export default function CaseLoggingForm() {
                : 'Enter the vendor name';
     if (isAmcWebhookMode && amcStatus !== 'found' && amcStatus !== 'not-applicable' && !form.vendorName)
       e.vendor = 'Enter the AMC vendor manually (store lookup unavailable)';
-    if (!multipleUnits && !form.productLocation.trim())       e.productLocation = 'Product location is required';
+    if (!multipleUnits && !multipleLocations && !form.productLocation.trim())
+      e.productLocation = 'Product location is required';
     if (!form.remarks.trim())                                e.remarks         = 'Complaint description is required';
     if (ATTACHMENT_MANDATORY.includes(form.complaintType) && form.attachments.length === 0 && !noImage)
       e.attachments = `At least 1 attachment is mandatory for ${form.complaintType} complaints (or check "No image available")`;
@@ -595,7 +598,7 @@ export default function CaseLoggingForm() {
         extraCcEmails:     extraCc.split(/[;,]/).map(s => s.trim()).filter(Boolean),
         complaints: [{
           complaintno:     'SAMPLE-PREVIEW',
-          productLocation: form.productLocation || (multipleUnits ? `${quantity} units` : '—'),
+          productLocation: locationDisplay || (multipleUnits ? `${quantity} units` : '—'),
           natureOfProblem: form.natureOfComplaint || '',
           edcDate:         edc ? formatDate(edc) : '—',
           description:     baseRem || '',
@@ -636,7 +639,7 @@ export default function CaseLoggingForm() {
       complaintType:     form.complaintType,
       warrantyStatus:    wf.warranty,
       tatDays:           form.tatDays,
-      productLocation:   form.productLocation,
+      productLocation:   locationDisplay,
       remarks:           wf.noneBrand ? `Brand info: ${wf.noneBrand}. ${form.remarks}` : form.remarks,
       source:            form.source,
       emailSubject:      form.emailSubject,
@@ -791,6 +794,7 @@ export default function CaseLoggingForm() {
     setQuantity(1);
     setWarrantyQty(0);
     setMultipleUnits(false);
+    setMultipleLocations(false);
     setWarrantyVendor('');
     setUnitLocations([]);
     setUnitNatures([]);
@@ -901,7 +905,7 @@ export default function CaseLoggingForm() {
                 { label: 'Vendor',          val: form.vendorName },
                 { label: 'Nature',          val: form.natureOfComplaint },
                 { label: 'Type / TAT',      val: `${form.complaintType} · ${form.tatDays}d` },
-                { label: 'Location',        val: form.productLocation },
+                { label: 'Location',        val: locationDisplay },
                 { label: 'Units', val: isAcProduct && quantity > 1
                   ? (warrantyQty > 0 && warrantyQty < quantity
                     ? `${quantity} ACs → 2 complaints (${quantity - warrantyQty} AMC + ${warrantyQty} Warranty)`
@@ -1619,6 +1623,20 @@ export default function CaseLoggingForm() {
                 )}
                 {i === 6 && (
                   <>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, fontSize: 14, cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={multipleLocations}
+                        onChange={e => {
+                          setMultipleLocations(e.target.checked);
+                          if (e.target.checked) {
+                            setForm(f => ({ ...f, productLocation: '' }));
+                            setErrors(err => ({ ...err, productLocation: '' }));
+                          }
+                        }}
+                      />
+                      Has multiple locations
+                    </label>
                     {isAcProduct && quantity > 1 && (
                       <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, fontSize: 14, cursor: 'pointer' }}>
                         <input
@@ -1629,11 +1647,14 @@ export default function CaseLoggingForm() {
                         Multiple Units — each AC is in a different location (set location per unit below)
                       </label>
                     )}
-                    {!multipleUnits && (
+                    {!multipleUnits && !multipleLocations && (
                       <>
                         <input className={`wf-input ${errors.productLocation ? 'err' : ''}`} type="text" placeholder="e.g. Ground Floor near lift" value={form.productLocation} onChange={e => setForm(f => ({ ...f, productLocation: e.target.value }))} />
                         {errors.productLocation && <p className="err-msg">{errors.productLocation}</p>}
                       </>
+                    )}
+                    {multipleLocations && !multipleUnits && (
+                      <p className="hint" style={{ color: '#16a34a', marginTop: 4 }}>Add the locations in the complaint description below.</p>
                     )}
                     {multipleUnits && isAcProduct && quantity > 1 && (
                       <p className="hint" style={{ color: '#16a34a', marginTop: 4 }}>Location will be entered for each unit in the AC Units section below.</p>
@@ -1659,7 +1680,7 @@ export default function CaseLoggingForm() {
                       ['Warranty', wf.warranty],
                       ['Vendor', form.vendorName],
                       ...(wf.noneBrand ? [['Brand info', wf.noneBrand]] : []),
-                      ['Location', form.productLocation],
+                      ['Location', locationDisplay],
                       ['Photos', form.attachments.length ? form.attachments.map(f => f.name).join(', ') : ''],
                       ['Remarks', form.remarks],
                     ].map(([label, value]) => (
