@@ -49,16 +49,50 @@ export default function CallLogs() {
   const [loadingAll, setLoadingAll] = useState(false);
   const [statsLoading, setStatsLoading] = useState(false);
   const [error, setError]       = useState('');
+  const [playingKey, setPlayingKey] = useState(null);
 
   const LIMIT = 50;
   const API_LIMIT = 100; // server caps limit at 100
   const mounted = useRef(true);
   const requestIdRef = useRef(0);
+  const audioRef = useRef(null);
   useEffect(() => {
     // React StrictMode remounts effects in dev; keep the guard valid after remount.
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    const onEnded = () => setPlayingKey(null);
+    const onError = () => setPlayingKey(null);
+    audio.addEventListener('ended', onEnded);
+    audio.addEventListener('error', onError);
+    return () => {
+      audio.removeEventListener('ended', onEnded);
+      audio.removeEventListener('error', onError);
+      audio.pause();
+      audio.src = '';
+    };
+  }, []);
+
+  const togglePlay = (key, url) => {
+    const audio = audioRef.current;
+    if (!audio || !url) return;
+    if (playingKey === key) {
+      audio.pause();
+      setPlayingKey(null);
+      return;
+    }
+    audio.pause();
+    audio.src = url;
+    const playPromise = audio.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch(() => { if (mounted.current) setPlayingKey(null); });
+    }
+    setPlayingKey(key);
+  };
 
   const uniqueLogs = (arr) => {
     const seen = new Set();
@@ -273,6 +307,8 @@ export default function CallLogs() {
                     const answered = (row.disposition || '').toLowerCase().includes('answer');
                     const isIn = row.direction !== 'outbound';
                     const agentName = row.agent_name || (row.agent_email ? row.agent_email.split('@')[0] : '—');
+                    const playKey = String(row.id || row.call_txn_id || row.recording_url || i);
+                    const isPlaying = playingKey === playKey;
                     // Contact name comes straight from vmmdb employees via the phone join in the API.
                     return (
                       <tr key={row.id || i}>
@@ -305,7 +341,18 @@ export default function CallLogs() {
                         <td title={row.source || ''}><span className="cl-source">{row.source || 'widget'}</span></td>
                         <td>
                           {row.recording_url
-                            ? <a href={row.recording_url} target="_blank" rel="noopener noreferrer" className="cl-play">▶ Play</a>
+                            ? (
+                              <button
+                                type="button"
+                                className={`cl-play ${isPlaying ? 'cl-play-active' : ''}`}
+                                onClick={() => togglePlay(playKey, row.recording_url)}
+                                aria-pressed={isPlaying}
+                                aria-label={isPlaying ? 'Pause recording' : 'Play recording'}
+                                title={isPlaying ? 'Pause recording' : 'Play recording'}
+                              >
+                                {isPlaying ? '⏸ Pause' : '▶ Play'}
+                              </button>
+                            )
                             : <span className="cl-muted">—</span>}
                         </td>
                       </tr>
@@ -314,6 +361,7 @@ export default function CallLogs() {
                 </tbody>
               </table>
             </div>
+            <audio ref={audioRef} preload="none" className="cl-audio" />
             {logs.length < total && (
               <div className="cl-more">
                 <button onClick={loadMore} disabled={loading || loadingAll} className="cl-btn">

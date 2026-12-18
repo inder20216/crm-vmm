@@ -200,13 +200,23 @@
   text-overflow: ellipsis;
 }
 .cl-play {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: #7c3aed;
+  font: inherit;
   font-size: 12px;
   font-weight: 700;
-  text-decoration: none;
   white-space: nowrap;
+  cursor: pointer;
 }
 .cl-play:hover { text-decoration: underline; }
+.cl-play:focus-visible { outline: 2px solid #c4b5fd; outline-offset: 2px; border-radius: 4px; }
+.cl-play-active { color: #b91c1c; }
+.cl-audio { display: none; }
 
 /* ── Pagination / states ────────────────────────────────────────────────── */
 .cl-more {
