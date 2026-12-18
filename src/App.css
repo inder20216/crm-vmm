@@ -53,9 +53,21 @@ body {
   display: flex;
   align-items: center;
   gap: 7px;
+  min-width: 0;
   font-size: 12px;
   color: #374151;
   font-weight: 500;
+}
+/* Keep the missed-call bar, role and sign-out usable on narrow screens
+   without forcing the whole app wider than the viewport. */
+@media (max-width: 900px) {
+  .top-bar-title { display: none; }
+  .top-bar-user > span:not(.user-dot) {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
 .user-dot {
   width: 8px;

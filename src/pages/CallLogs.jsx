@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { vmm } from '../api/vmm';
+import './Dashboard.css';
 import './CallLogs.css';
 
 const isoDate = (d) => d.toISOString().split('T')[0];
@@ -244,14 +245,14 @@ export default function CallLogs() {
                 <colgroup>
                   <col style={{ width: 116 }} />
                   <col style={{ width: 104 }} />
-                  <col style={{ width: 190 }} />
+                  <col style={{ width: 176 }} />
                   <col style={{ width: 132 }} />
                   <col style={{ width: 132 }} />
-                  <col style={{ width: 82 }} />
+                  <col style={{ width: 90 }} />
                   <col style={{ width: 150 }} />
-                  <col style={{ width: 168 }} />
+                  <col style={{ width: 156 }} />
                   <col style={{ width: 88 }} />
-                  <col style={{ width: 78 }} />
+                  <col style={{ width: 96 }} />
                 </colgroup>
                 <thead>
                   <tr>
@@ -288,8 +289,8 @@ export default function CallLogs() {
                         <td>
                           <span className="cl-txn" title={row.call_txn_id || ''}>{row.call_txn_id || '—'}</span>
                         </td>
-                        <td><span className="cl-phone">{row.phone || '—'}</span></td>
-                        <td>
+                        <td title={row.phone || ''}><span className="cl-phone">{row.phone || '—'}</span></td>
+                        <td title={row.disposition || ''}>
                           <span className={`cl-outcome ${answered ? 'cl-ok' : 'cl-bad'}`}>
                             {row.disposition || 'unknown'}
                           </span>
@@ -301,7 +302,7 @@ export default function CallLogs() {
                             {row.contact_name || '—'}
                           </span>
                         </td>
-                        <td><span className="cl-source">{row.source || 'widget'}</span></td>
+                        <td title={row.source || ''}><span className="cl-source">{row.source || 'widget'}</span></td>
                         <td>
                           {row.recording_url
                             ? <a href={row.recording_url} target="_blank" rel="noopener noreferrer" className="cl-play">▶ Play</a>
