@@ -199,6 +199,17 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.cl-player {
+  display: block;
+  width: 100%;
+  min-width: 92px;
+  min-height: 50px;
+}
+.cl-player-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
 .cl-play {
   display: inline-flex;
   align-items: center;
@@ -216,6 +227,31 @@
 .cl-play:hover { text-decoration: underline; }
 .cl-play:focus-visible { outline: 2px solid #c4b5fd; outline-offset: 2px; border-radius: 4px; }
 .cl-play-active { color: #b91c1c; }
+.cl-timebar {
+  display: block;
+  height: 3px;
+  margin-top: 5px;
+  border-radius: 3px;
+  background: #ede9fe;
+  overflow: hidden;
+}
+.cl-timebar-fill {
+  display: block;
+  height: 100%;
+  background: #7c3aed;
+  border-radius: 3px;
+  transition: width .15s linear;
+}
+.cl-play-active + .cl-timebar .cl-timebar-fill { background: #dc2626; }
+.cl-clock {
+  display: block;
+  margin-top: 3px;
+  color: #94a3b8;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+  white-space: nowrap;
+}
 .cl-audio { display: none; }
 
 /* ── Pagination / states ────────────────────────────────────────────────── */

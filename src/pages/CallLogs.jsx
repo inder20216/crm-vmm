@@ -17,6 +17,11 @@ function dur(s) {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
+function clock(s) {
+  const n = Number.isFinite(s) && s > 0 ? Math.floor(s) : 0;
+  return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`;
+}
+
 function stamp(iso) {
   if (!iso) return '—';
   return new Date(iso).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
@@ -50,6 +55,7 @@ export default function CallLogs() {
   const [statsLoading, setStatsLoading] = useState(false);
   const [error, setError]       = useState('');
   const [playingKey, setPlayingKey] = useState(null);
+  const [audioTime, setAudioTime] = useState({ current: 0, duration: 0 });
 
   const LIMIT = 50;
   const API_LIMIT = 100; // server caps limit at 100
@@ -65,13 +71,23 @@ export default function CallLogs() {
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
-    const onEnded = () => setPlayingKey(null);
-    const onError = () => setPlayingKey(null);
+    const onEnded = () => { setPlayingKey(null); setAudioTime({ current: 0, duration: 0 }); };
+    const onError = () => { setPlayingKey(null); setAudioTime({ current: 0, duration: 0 }); };
+    const onTime = () => setAudioTime({
+      current: Number.isFinite(audio.currentTime) ? audio.currentTime : 0,
+      duration: Number.isFinite(audio.duration) ? audio.duration : 0,
+    });
     audio.addEventListener('ended', onEnded);
     audio.addEventListener('error', onError);
+    audio.addEventListener('timeupdate', onTime);
+    audio.addEventListener('loadedmetadata', onTime);
+    audio.addEventListener('durationchange', onTime);
     return () => {
       audio.removeEventListener('ended', onEnded);
       audio.removeEventListener('error', onError);
+      audio.removeEventListener('timeupdate', onTime);
+      audio.removeEventListener('loadedmetadata', onTime);
+      audio.removeEventListener('durationchange', onTime);
       audio.pause();
       audio.src = '';
     };
@@ -87,9 +103,12 @@ export default function CallLogs() {
     }
     audio.pause();
     audio.src = url;
+    setAudioTime({ current: 0, duration: 0 });
     const playPromise = audio.play();
     if (playPromise && typeof playPromise.catch === 'function') {
-      playPromise.catch(() => { if (mounted.current) setPlayingKey(null); });
+      playPromise.catch(() => {
+        if (mounted.current) { setPlayingKey(null); setAudioTime({ current: 0, duration: 0 }); }
+      });
     }
     setPlayingKey(key);
   };
@@ -279,14 +298,14 @@ export default function CallLogs() {
                 <colgroup>
                   <col style={{ width: 116 }} />
                   <col style={{ width: 104 }} />
-                  <col style={{ width: 176 }} />
+                  <col style={{ width: 168 }} />
                   <col style={{ width: 132 }} />
                   <col style={{ width: 132 }} />
                   <col style={{ width: 90 }} />
+                  <col style={{ width: 144 }} />
                   <col style={{ width: 150 }} />
-                  <col style={{ width: 156 }} />
                   <col style={{ width: 88 }} />
-                  <col style={{ width: 96 }} />
+                  <col style={{ width: 116 }} />
                 </colgroup>
                 <thead>
                   <tr>
@@ -309,6 +328,10 @@ export default function CallLogs() {
                     const agentName = row.agent_name || (row.agent_email ? row.agent_email.split('@')[0] : '—');
                     const playKey = String(row.id || row.call_txn_id || row.recording_url || i);
                     const isPlaying = playingKey === playKey;
+                    const callSeconds = Number(row.duration_seconds) || 0;
+                    const totalSeconds = isPlaying && audioTime.duration > 0 ? audioTime.duration : callSeconds;
+                    const currentSeconds = isPlaying ? audioTime.current : 0;
+                    const progress = totalSeconds > 0 ? Math.min(100, (currentSeconds / totalSeconds) * 100) : 0;
                     // Contact name comes straight from vmmdb employees via the phone join in the API.
                     return (
                       <tr key={row.id || i}>
@@ -342,18 +365,26 @@ export default function CallLogs() {
                         <td>
                           {row.recording_url
                             ? (
-                              <button
-                                type="button"
-                                className={`cl-play ${isPlaying ? 'cl-play-active' : ''}`}
-                                onClick={() => togglePlay(playKey, row.recording_url)}
-                                aria-pressed={isPlaying}
-                                aria-label={isPlaying ? 'Pause recording' : 'Play recording'}
-                                title={isPlaying ? 'Pause recording' : 'Play recording'}
-                              >
-                                {isPlaying ? '⏸ Pause' : '▶ Play'}
-                              </button>
+                              <span className="cl-player">
+                                <button
+                                  type="button"
+                                  className={`cl-play ${isPlaying ? 'cl-play-active' : ''}`}
+                                  onClick={() => togglePlay(playKey, row.recording_url)}
+                                  aria-pressed={isPlaying}
+                                  aria-label={isPlaying ? 'Pause recording' : 'Play recording'}
+                                  title={isPlaying ? 'Pause recording' : 'Play recording'}
+                                >
+                                  {isPlaying ? '⏸ Pause' : '▶ Play'}
+                                </button>
+                                <span className="cl-timebar">
+                                  <span className="cl-timebar-fill" style={{ width: `${progress}%` }} />
+                                </span>
+                                <span className="cl-clock">
+                                  {clock(currentSeconds)} / {clock(totalSeconds)}
+                                </span>
+                              </span>
                             )
-                            : <span className="cl-muted">—</span>}
+                            : <span className="cl-player cl-player-empty"><span className="cl-muted">—</span></span>}
                         </td>
                       </tr>
                     );
@@ -361,7 +392,6 @@ export default function CallLogs() {
                 </tbody>
               </table>
             </div>
-            <audio ref={audioRef} preload="none" className="cl-audio" />
             {logs.length < total && (
               <div className="cl-more">
                 <button onClick={loadMore} disabled={loading || loadingAll} className="cl-btn">
@@ -375,6 +405,7 @@ export default function CallLogs() {
           </>
         ) : null}
       </div>
+      <audio ref={audioRef} preload="none" className="cl-audio" />
     </div>
   );
 }
